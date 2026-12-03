@@ -66,7 +66,7 @@ namespace detail {
  */
 inline Pulse angle_to_pulse(const Radian& angle, const PositionChannel& ch) {
     // Pre-validated invariant: the channel was accepted by validate_axis_factors()
-    // at the config boundary (EtherCATBus::initialize()), so encoder_resolution/
+    // at the config boundary (Master::configure()), so encoder_resolution/
     // gear_ratio are non-zero and finite here. Debug-assert the invariant instead
     // of silently fabricating a 0 command; a no-op in release (NDEBUG): the
     // assert adds no branch of its own there (the saturating boundary
@@ -136,7 +136,7 @@ inline TorqueCount to_torque_count(const NewtonMeter& torque, const TorqueChanne
     // intermediate overflows lands here too, as 0, not as saturation),
     // out-of-range saturates, the same deterministic policy as the
     // Pulse/PPS double boundaries. The production ingress
-    // (DeviceServo::set_command) already rejects non-finite torque fail-fast;
+    // (DeviceServo::set_target_torque) already rejects non-finite torque fail-fast;
     // this is the release-mode backstop for direct callers of the header (a
     // bare double→int16 cast is UB).
     return TorqueCount(plem::core::units::saturate_round_to_int16(torque_count));

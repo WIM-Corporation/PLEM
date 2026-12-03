@@ -26,8 +26,8 @@
 #include <plem/core/monitoring/monitoring_context.hpp>
 
 #include "plem/fieldbus/cia402_profile.hpp"
-#include "plem/fieldbus/ethercat/bus.hpp"
-#include "plem/fieldbus/ethercat/controller.hpp"
+#include "plem/fieldbus/ethercat/drive_loop.hpp"
+#include "plem/fieldbus/ethercat/master.hpp"
 #include "plem/fieldbus/test/fake_ecrt.hpp"
 #include "plem/fieldbus/test/single_axis_cst_layout.hpp"
 
@@ -45,21 +45,35 @@ inline ServoInfo make_servo_info(
     info.factors = plem::fieldbus::ethercat::make_axis_factors(plem::fieldbus::test::kSyntheticServoSpec);
     info.flip = false;
     info.joint_offset = Pulse(0);
+    info.max_torque_nm = 200.0;
+    info.min_torque_nm = -200.0;
     info.cia402_profile = plem::fieldbus::kNotReadyShutdownCia402Profile;
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
     info.mode_display_timing = mode_display_timing;
+    info.slave_position = 0;
     info.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;
     return info;
 }
 
-inline std::vector<ServoInfo> six_servos(
-    plem::fieldbus::ModeDisplayTiming mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE) {
-    return std::vector<ServoInfo>(6, make_servo_info(mode_display_timing));
+/// `count` copies of `info`, one per slave at ring positions 0..count-1.
+inline std::vector<ServoInfo> servos_on_slaves(size_t count, const ServoInfo& info) {
+    std::vector<ServoInfo> out(count, info);
+    for (size_t i = 0; i < count; ++i) {
+        out[i].slave_position = static_cast<int32_t>(i);
+    }
+    return out;
 }
 
-inline plem::fieldbus::ethercat::IOInfo one_io_info() {
+inline std::vector<ServoInfo> six_servos(
+    plem::fieldbus::ModeDisplayTiming mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE) {
+    return servos_on_slaves(6, make_servo_info(mode_display_timing));
+}
+
+inline plem::fieldbus::ethercat::IOInfo one_io_info(uint32_t slave_position) {
     plem::fieldbus::ethercat::IOInfo info{};
     info.vendor_id = plem::fieldbus::test::kSyntheticVendorId;
     info.product_code = 0x40000000;
+    info.slave_position = slave_position;
     return info;
 }
 
@@ -153,8 +167,8 @@ class Lockstep {
 
 /// A loop test's controller: `cycle_us`, SCHED_OTHER (no RT privileges needed).
 template <size_t N>
-typename plem::fieldbus::ethercat::EtherCATController<N>::Config test_controller_config(int cycle_us = 1000) {
-    typename plem::fieldbus::ethercat::EtherCATController<N>::Config config;
+typename plem::fieldbus::ethercat::DriveLoop<N>::Config test_drive_loop_config(int cycle_us = 1000) {
+    typename plem::fieldbus::ethercat::DriveLoop<N>::Config config;
     config.cycle_time_us = cycle_us;
     config.policy = plem::core::threading::SchedulingPolicy::OTHER;
     config.rt_priority = 0;
@@ -178,7 +192,7 @@ class ScopedMonitoringContext : public plem::core::monitoring::MonitoringContext
 
 }  // namespace plem::fieldbus::test
 
-class EtherCATBusFakeMasterTest : public ::testing::Test {
+class MasterFakeMasterTest : public ::testing::Test {
   protected:
     void SetUp() override {
         plem::fieldbus::test::FakeEcrt::reset();

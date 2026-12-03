@@ -25,8 +25,8 @@
 #include <plem/core/result.hpp>
 #include <plem/drive/drive_host.hpp>
 #include <plem/drive/models/drive_model_spec.hpp>
-#include <plem/fieldbus/ethercat/bus.hpp>
-#include <plem/fieldbus/ethercat/controller.hpp>
+#include <plem/fieldbus/ethercat/drive_loop.hpp>
+#include <plem/fieldbus/ethercat/master.hpp>
 
 namespace plem::drive::ros {
 
@@ -176,7 +176,7 @@ class DriveHostAdapter final : public IDriveHost {
 /// error message, untouched.
 template <size_t N>
 [[nodiscard]] plem::core::Result<std::unique_ptr<IDriveHost>> make_drive_host(
-    const plem::drive::models::DriveModelSpec<N>& spec, std::shared_ptr<plem::fieldbus::ethercat::EtherCATBus> bus,
+    const plem::drive::models::DriveModelSpec<N>& spec, std::shared_ptr<plem::fieldbus::ethercat::Master> bus,
     const plem::drive::DriveHostParams& params) {
     using Out = plem::core::Result<std::unique_ptr<IDriveHost>>;
     auto host = plem::drive::DriveHost<N>::create(spec, std::move(bus), params);

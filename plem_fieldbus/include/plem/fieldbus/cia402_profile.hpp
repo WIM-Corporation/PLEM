@@ -398,7 +398,7 @@ struct Cia402RequiredTransition {
 ///
 /// The executor does no path search: it looks up (current state, current
 /// goal) and holds when the row is absent (`state_machine.cpp`,
-/// `controller.cpp`). So "the walk is declarable" is exactly "these ten pairs
+/// `drive_loop.cpp`). So "the walk is declarable" is exactly "these ten pairs
 /// are present".
 ///
 /// Transition 12 is unconditional. QUICK_STOP_ACTIVE is reachable without any
@@ -596,6 +596,91 @@ inline std::string cia402_commands_reaching(ServoState from, ServoState to) {
         }
     }
     return core::Result<void>::ok();
+}
+
+/// @brief Model-declared controlword to HOLD once a release has settled in
+/// Operation Enabled, and the statusword bits that acknowledge it (opt-in;
+/// control_word 0 = undeclared).
+///
+/// Scope: this is the mode-selection mechanism of a drive that has no
+/// 0x6060/0x6061 objects (ModeDisplayTiming::ABSENT) and switches its control
+/// mode through a controlword bit honoured only in the enabled state. The
+/// transition profile above answers "which word REACHES a state"; this
+/// answers "which word is held IN Operation Enabled afterwards". The walk
+/// reaches Operation Enabled with the profile row, the loop then holds this
+/// word, and the acknowledgement (every bit of status_ack_mask set in the
+/// statusword) is the axis's mode evidence in place of the 0x6061 display.
+/// An acknowledgement counts only after an input sample from a cycle that
+/// queued this word, in the current enable, showed at least one ack bit
+/// unset: bits still set from the previous enable answer nothing, so a drive
+/// must show one of them unset in such a sample.
+///
+/// What it does not claim: that the acknowledged mode is the mode the model
+/// intends (the bits are the drive vendor's), or that an acknowledgement
+/// arrives at all. An axis that never acknowledges stays enabled on the
+/// profile's mode with torque authority withheld; nothing times it out.
+struct Cia402OperationEnabledHold {
+    uint16_t control_word = 0;
+    uint16_t status_ack_mask = 0;
+
+    [[nodiscard]] constexpr bool declared() const noexcept {
+        return control_word != 0;
+    }
+};
+
+/// @brief Validate a hold declaration (undeclared is valid).
+///
+/// A declared word must keep the four CiA 402 enable bits (0x000F): a word
+/// that drops one is a disable request, and held in Operation Enabled it
+/// would drop the drive out every cycle. A declared word needs an ack mask
+/// (the acknowledgement is the only mode evidence such an axis has), and a
+/// mask without a word can never be satisfied.
+[[nodiscard]] inline core::Result<void> validate_cia402_operation_enabled_hold(const Cia402OperationEnabledHold& hold) {
+    if (!hold.declared()) {
+        if (hold.status_ack_mask != 0) {
+            return core::Result<void>::error(
+                "CiA 402 operation-enabled hold declares a status_ack_mask but no control_word: nothing is asserted, "
+                "so nothing can be acknowledged. Declare the hold word, or drop the mask");
+        }
+        return core::Result<void>::ok();
+    }
+    if ((hold.control_word & 0x000F) != 0x000F) {
+        return core::Result<void>::error(
+            "CiA 402 operation-enabled hold control_word " + std::to_string(hold.control_word) +
+            " (decimal) does not keep the CiA 402 enable bits (0x000F) set: held in Operation Enabled it would "
+            "disable the drive every cycle. Declare 0x000F plus the vendor mode bits");
+    }
+    if (hold.status_ack_mask == 0) {
+        return core::Result<void>::error(
+            "CiA 402 operation-enabled hold declares a control_word but no status_ack_mask: the acknowledgement is "
+            "the axis's only mode evidence, so without it the axis could never be granted torque. Declare the "
+            "statusword bits the drive sets once the held word took effect");
+    }
+    return core::Result<void>::ok();
+}
+
+/// The loop holds the declared word this cycle iff the axis settled in a
+/// recognized OPERATION_ENABLED after a release and no sequence is walking.
+/// `released_for_service` is false for an axis that merely reads enabled
+/// (never released by this controller), and a walking sequence owns the wire:
+/// overwriting an engage step would keep the drive enabled.
+[[nodiscard]] inline constexpr bool should_hold_operation_enabled_word(const Cia402OperationEnabledHold& hold,
+                                                                       ServoState state, bool status_recognized,
+                                                                       bool sequence_walking,
+                                                                       bool released_for_service) noexcept {
+    return hold.declared() && status_recognized && state == ServoState::OPERATION_ENABLED && !sequence_walking &&
+           released_for_service;
+}
+
+/// The statusword shows the held word's acknowledgement: recognized
+/// OPERATION_ENABLED with every ack bit set. An undeclared hold is never
+/// acknowledged. A level check only: whether the acknowledgement followed an
+/// unset reading in this enable is the loop's to judge (Cia402OperationEnabledHold).
+[[nodiscard]] inline constexpr bool operation_enabled_hold_acknowledged(const Cia402OperationEnabledHold& hold,
+                                                                        ServoState state, bool status_recognized,
+                                                                        uint16_t status_word) noexcept {
+    return hold.declared() && hold.status_ack_mask != 0 && status_recognized &&
+           state == ServoState::OPERATION_ENABLED && (status_word & hold.status_ack_mask) == hold.status_ack_mask;
 }
 
 }  // namespace plem::fieldbus

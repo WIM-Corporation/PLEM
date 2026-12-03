@@ -43,11 +43,18 @@ enum class OperationMode : int8_t {
 /// when the echo's order against the first enable is not known. POST_ENABLE:
 /// the display may read 0 in the idle state before the first enable (0x6061 = 0
 /// throughout an idle READY_TO_SWITCH_ON while 0x6060 already holds the mode)
-/// and first shows the mode at some later transition.
+/// and first shows the mode at some later transition. ABSENT: the drive has no
+/// 0x6060/0x6061 at all (its mode is selected some other way, e.g. a
+/// controlword bit); there is no display to compare, so the display-based mode
+/// acceptance never passes for the axis (fail closed) — its only mode evidence
+/// is a declared Operation-Enabled hold acknowledgement (Cia402OperationEnabledHold;
+/// a drive-tier host declares none). Appended after POST_ENABLE so the numeric
+/// values of the existing declarations are unchanged.
 enum class ModeDisplayTiming : uint8_t {
     UNDECLARED = 0,  ///< absence sentinel, never a valid declaration
     PRE_ENABLE,
     POST_ENABLE,
+    ABSENT,  ///< no 0x6060/0x6061 on the drive; only a declared hold acknowledgement is mode evidence
 };
 
 /// @brief Can the bus command this mode? One rule, read by every layer that
@@ -64,7 +71,15 @@ enum class ModeDisplayTiming : uint8_t {
 /// UNDECLARED sentinel and any other number are not.) Same single-rule
 /// contract as operation_mode_supported.
 [[nodiscard]] inline constexpr bool mode_display_timing_declared(ModeDisplayTiming display) noexcept {
-    return display == ModeDisplayTiming::PRE_ENABLE || display == ModeDisplayTiming::POST_ENABLE;
+    return display == ModeDisplayTiming::PRE_ENABLE || display == ModeDisplayTiming::POST_ENABLE ||
+           display == ModeDisplayTiming::ABSENT;
+}
+
+/// @brief Does the drive carry the 0x6060/0x6061 mode objects? False only for
+/// ABSENT: the PDO layout check then does not require them, and the mode
+/// acceptance needs the declared hold acknowledgement (see ModeDisplayTiming::ABSENT).
+[[nodiscard]] inline constexpr bool mode_objects_present(ModeDisplayTiming display) noexcept {
+    return display != ModeDisplayTiming::ABSENT;
 }
 
 }  // namespace plem::fieldbus

@@ -18,14 +18,19 @@ namespace plem::core {
  */
 enum class ProtectiveStopSource : uint8_t {
     NONE = 0,
-    /// Asserted by the RT command owner's own limit checks (drive layer: EtherCATController,
-    /// LIMIT_STOP; a higher-layer host: its control thread);
+    /// Asserted by the RT command owner's own limit checks (DriveLoop in the drive
+    /// role, DriveLoopConfig::Drive, LIMIT_STOP; a higher-layer host: its control thread);
     /// cleared by an armed reset_error.
     INTERNAL = 1 << 0,
-    /// Asserted from outside the controller thread: fieldbus-plane health (WKC loss,
-    /// torque-command staleness, an enabled drive leaving its declared CiA 402 mode of
-    /// operation). Optimistically cleared on reset; re-latches while the cause persists. No
-    /// software E-stop path asserts this (hardware E-stop acts at the drive/STO level).
+    /// Asserted by:
+    /// - fieldbus-plane health (WKC loss, torque-command staleness, an enabled drive
+    ///   leaving its declared CiA 402 mode of operation): optimistically cleared on
+    ///   reset; re-latches while the cause persists.
+    /// - DriveLoop in the command role (DriveLoopConfig::Command, LIMIT_STOP): a
+    ///   violation by a command it applies latches once; an axis whose position word
+    ///   does not decode re-asserts every cycle while it stands. The host clears it
+    ///   (that loop never consumes reset_error).
+    /// No software E-stop path asserts this (hardware E-stop acts at the drive/STO level).
     EXTERNAL = 1 << 1,
 };
 
@@ -33,7 +38,7 @@ enum class ProtectiveStopSource : uint8_t {
  * @brief Atomic flags for controller mode state
  *
  * Provides lock-free, RT-safe mode state sharing between
- * the host's mode state machine, its control loop and EtherCATController.
+ * the host's mode state machine, its control loop and DriveLoop.
  *
  * @thread_safety All members are atomic for concurrent access.
  * @realtime_safe No allocations, no syscalls.
@@ -76,7 +81,7 @@ struct PLEM_CORE_PUBLIC ControlModeFlags {
 
     /// Reset error command (clear protective stop)
     /// Armed by the operator reset, consumed via exchange() by exactly one RT
-    /// command owner per assembly (the drive layer's EtherCATController, or a
+    /// command owner per assembly (the drive layer's DriveLoop, or a
     /// higher-layer host's control thread)
     std::atomic<bool> reset_error{false};
 
@@ -93,8 +98,8 @@ struct PLEM_CORE_PUBLIC ControlModeFlags {
                 static_cast<uint8_t>(ProtectiveStopSource::INTERNAL)) != 0;
     }
 
-    /// Check if the EXTERNAL protective stop is active (fieldbus-plane health;
-    /// see ProtectiveStopSource::EXTERNAL; not a hardware E-stop)
+    /// Check if the EXTERNAL protective stop is active (see
+    /// ProtectiveStopSource::EXTERNAL; not a hardware E-stop)
     [[nodiscard]] bool is_external_protective_stop() const noexcept {
         return (protective_stop.load(std::memory_order_acquire) &
                 static_cast<uint8_t>(ProtectiveStopSource::EXTERNAL)) != 0;

@@ -14,7 +14,7 @@
 #include <thread>
 #include <vector>
 
-#include <plem_rt_msgs/msg/rt_raw_batch.hpp>
+#include <plem_msgs/msg/rt_raw_batch.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <plem/core/monitoring/rt_sample.hpp>
@@ -57,9 +57,9 @@ class RtRawBatcherTest : public ::testing::Test {
     void SetUp() override {
         rclcpp::init(0, nullptr);
         node_ = std::make_shared<rclcpp::Node>("rt_raw_batcher_test");
-        sub_ = node_->create_subscription<plem_rt_msgs::msg::RtRawBatch>(
+        sub_ = node_->create_subscription<plem_msgs::msg::RtRawBatch>(
             "rt_raw", rclcpp::QoS(rclcpp::KeepLast(64)).best_effort(),
-            [this](const plem_rt_msgs::msg::RtRawBatch& msg) { batches_.push_back(msg); });
+            [this](const plem_msgs::msg::RtRawBatch& msg) { batches_.push_back(msg); });
     }
     void TearDown() override {
         sub_.reset();
@@ -69,8 +69,8 @@ class RtRawBatcherTest : public ::testing::Test {
 
     /// Every batch `samples` flush into, in order; `expected` samples are waited for
     /// (all of them unless some are dropped).
-    std::vector<plem_rt_msgs::msg::RtRawBatch> batches_of(const std::vector<RtSample>& samples,
-                                                          std::optional<size_t> expected = std::nullopt) {
+    std::vector<plem_msgs::msg::RtRawBatch> batches_of(const std::vector<RtSample>& samples,
+                                                       std::optional<size_t> expected = std::nullopt) {
         RtRawBatcher batcher(*node_);
         rclcpp::executors::SingleThreadedExecutor exec;
         exec.add_node(node_);
@@ -98,19 +98,19 @@ class RtRawBatcherTest : public ::testing::Test {
     }
 
     /// One flushed batch of `n` samples of `axes` axes.
-    plem_rt_msgs::msg::RtRawBatch batch_of(uint8_t axes, uint64_t n) {
+    plem_msgs::msg::RtRawBatch batch_of(uint8_t axes, uint64_t n) {
         std::vector<RtSample> samples;
         for (uint64_t i = 0; i < n; ++i) {
             samples.push_back(sample(i, axes));
         }
         const auto batches = batches_of(samples);
         EXPECT_EQ(batches.size(), 1u);
-        return batches.empty() ? plem_rt_msgs::msg::RtRawBatch{} : batches.front();
+        return batches.empty() ? plem_msgs::msg::RtRawBatch{} : batches.front();
     }
 
     std::shared_ptr<rclcpp::Node> node_;
-    rclcpp::Subscription<plem_rt_msgs::msg::RtRawBatch>::SharedPtr sub_;
-    std::vector<plem_rt_msgs::msg::RtRawBatch> batches_;
+    rclcpp::Subscription<plem_msgs::msg::RtRawBatch>::SharedPtr sub_;
+    std::vector<plem_msgs::msg::RtRawBatch> batches_;
 };
 
 // A sample claiming more axes than its record holds is corrupt: dropped, the

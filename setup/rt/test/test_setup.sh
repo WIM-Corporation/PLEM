@@ -760,8 +760,8 @@ out="$(sweep 'exec sleep 60')"
 
 # Menu 4 must not run beside a live control loop: a user RT thread on the isolated CPU refuses the
 # sweep before any load or cyclictest starts (menu 2 step 12 rule); kernel threads (ppid 2) do not.
-out="$(sweep 'touch "'"${tmp}"'/stress-ran"; exec sleep 60' '' '0 98 1234 1240 FieldbusCtrl')"
-[[ "$out" == *"An RT thread is running on CPU 0 (FieldbusCtrl"* && "$out" != *"kHz"*"pass"* \
+out="$(sweep 'touch "'"${tmp}"'/stress-ran"; exec sleep 60' '' '0 98 1234 1240 DriveLoop')"
+[[ "$out" == *"An RT thread is running on CPU 0 (DriveLoop"* && "$out" != *"kHz"*"pass"* \
     && ! -e "${tmp}/calls" && ! -e "${tmp}/stress-ran" ]] \
     || fail "menu 4: a user RT thread on the isolated CPU must refuse the sweep: ${out}"
 out="$(sweep 'exec sleep 60' '' '0 99 2 50 migration/0')"

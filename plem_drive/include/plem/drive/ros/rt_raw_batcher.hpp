@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// @file rt_raw_batcher.hpp
-/// @brief `/rt_raw`: every RT sample, batched onto plem_rt_msgs/RtRawBatch.
+/// @brief `/rt_raw`: every RT sample, batched onto plem_msgs/RtRawBatch.
 ///
 /// One batching rule for every publisher of RT samples: the drive bus, or
 /// another host's monitoring publisher, hands its samples here. It knows samples only: where
@@ -13,7 +13,7 @@
 
 #include <cstdint>
 
-#include <plem_rt_msgs/msg/rt_raw_batch.hpp>
+#include <plem_msgs/msg/rt_raw_batch.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <plem/core/monitoring/rt_sample.hpp>
@@ -52,9 +52,9 @@ class RtRawBatcher {
 
   private:
     rclcpp::Clock::SharedPtr clock_;
-    rclcpp::Publisher<plem_rt_msgs::msg::RtRawBatch>::SharedPtr publisher_;
+    rclcpp::Publisher<plem_msgs::msg::RtRawBatch>::SharedPtr publisher_;
     /// Arrays reserved to kBatchSamples once; clear() keeps the heap, so appends never reallocate.
-    plem_rt_msgs::msg::RtRawBatch batch_;
+    plem_msgs::msg::RtRawBatch batch_;
     uint8_t idle_ticks_ = 0;
 };
 

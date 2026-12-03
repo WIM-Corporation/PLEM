@@ -2,17 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// @file bus_from_spec.hpp
-/// @brief What a drive model spec hands the bus before initialize() (not
-/// installed): the servo carries, the startup and stored SDO lists and the
-/// expected identities, and prepare_drive_bus, which DriveHost::create and
-/// the drive probe both call, so the probe checks the drives exactly as the
-/// host's start-up does.
+/// @brief What a drive model spec hands the bus (not installed): the servo
+/// carries, the startup and stored SDO lists and the expected identities, and
+/// prepare_drive_bus + drive_bus_setup, which DriveHost::create and the drive
+/// probe both call, so the probe checks the drives exactly as the host's
+/// start-up does.
 
 #pragma once
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -23,8 +22,8 @@
 
 #include <plem/core/result.hpp>
 #include <plem/core/units/pulse.hpp>
-#include <plem/fieldbus/ethercat/bus.hpp>
 #include <plem/fieldbus/ethercat/config/configuration.hpp>
+#include <plem/fieldbus/ethercat/master.hpp>
 #include <plem/fieldbus/ethercat/pdo_layout.hpp>
 
 #include "drive_host_rules.hpp"
@@ -58,8 +57,8 @@ template <size_t N>
 }
 
 /// Per-slave SDO lists keyed by ring position: `count` elements of each, in
-/// order: `lists` = spec.startup_sdo for EtherCATBus::set_startup_sdos,
-/// spec.stored_sdo for set_stored_sdos.
+/// order: `lists` = spec.startup_sdo for Master::Setup::startup_sdos,
+/// spec.stored_sdo for Master::Setup::stored_sdos.
 template <size_t N>
 [[nodiscard]] std::vector<fieldbus::ethercat::SlaveSdos> drive_sdo_lists(
     const models::DriveModelSpec<N>& spec, const std::array<models::StartupSdoList, N>& lists) {
@@ -74,7 +73,7 @@ template <size_t N>
 }
 
 /// What the approved record claims each slave is, keyed by ring position, for
-/// EtherCATBus::set_expected_slave_identity: only slaves with at least one
+/// Master::Setup::expected_identity: only slaves with at least one
 /// declared value, the PDO mapping digest included (an undeclared slave is not
 /// read at all; a slave declaring only a digest is handed over; the bus
 /// compares it, never skips it).
@@ -92,8 +91,8 @@ template <size_t N>
     return out;
 }
 
-/// Everything DriveHost::create hands the bus before initialize(), derived
-/// from the spec in one place: `graphs` (the declared slaves' PDO layouts,
+/// Everything DriveHost::create hands the bus, derived from the spec in one
+/// place: `graphs` (the declared slaves' PDO layouts,
 /// retained by the bus), the servo carries pointing into them, the startup and
 /// stored SDO lists and the expected identities.
 struct DriveBusInjection {
@@ -128,29 +127,34 @@ inline std::string drive_host_tag(const std::array<char, models::kMaxModelNameLe
     return "[DriveHost " + std::string(model_name.data(), static_cast<size_t>(nul - model_name.begin())) + "]";
 }
 
-/// The value gate (no side effect), the bus check, then the graph gate and the
-/// bus injection: `bus` is ready for initialize().
+/// The value gate (no side effect), the bus check, then the graph gate: the
+/// bus injection for `spec`, which drive_bus_setup turns into the bus's Setup.
 template <size_t N>
-[[nodiscard]] core::Result<void> prepare_drive_bus(const models::DriveModelSpec<N>& spec,
-                                                   fieldbus::ethercat::EtherCATBus* bus) {
+[[nodiscard]] core::Result<DriveBusInjection> prepare_drive_bus(const models::DriveModelSpec<N>& spec,
+                                                                const fieldbus::ethercat::Master* bus) {
     if (core::Result<void> valid = validate_drive_model_spec(spec); !valid) {
-        return valid;
+        return core::Result<DriveBusInjection>::error(valid.message());
     }
     if (bus == nullptr) {
-        return core::Result<void>::error(drive_host_tag(spec.model_name) +
-                                         " create() requires an EtherCAT bus (got nullptr)");
+        return core::Result<DriveBusInjection>::error(drive_host_tag(spec.model_name) +
+                                                      " create() requires an EtherCAT bus (got nullptr)");
     }
-    auto injected = drive_bus_injection(spec);
-    if (!injected) {
-        return core::Result<void>::error(injected.message());
-    }
-    DriveBusInjection injection = std::move(injected).value();
-    configure_bus(*bus, std::chrono::microseconds(spec.cycle_time_us), spec.dc_enable, std::move(injection.servos),
-                  std::move(injection.graphs.storage));
-    bus->set_startup_sdos(std::move(injection.startup));
-    bus->set_stored_sdos(std::move(injection.stored));
-    bus->set_expected_slave_identity(std::move(injection.expected));
-    return core::Result<void>::ok();
+    return drive_bus_injection(spec);
+}
+
+/// The bus Setup for `spec`: its period and DC knob, and the injection.
+template <size_t N>
+[[nodiscard]] fieldbus::ethercat::Master::Setup drive_bus_setup(const models::DriveModelSpec<N>& spec,
+                                                                DriveBusInjection injection) {
+    return {
+        .cycle_time_ns = static_cast<uint64_t>(spec.cycle_time_us) * 1000ULL,
+        .dc_enable = spec.dc_enable,
+        .servos = std::move(injection.servos),
+        .pdo_mapping_storage = {injection.graphs.storage.begin(), injection.graphs.storage.end()},
+        .startup_sdos = std::move(injection.startup),
+        .stored_sdos = std::move(injection.stored),
+        .expected_identity = std::move(injection.expected),
+    };
 }
 
 }  // namespace plem::drive::detail

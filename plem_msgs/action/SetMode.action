@@ -1,0 +1,10 @@
+# Change the robot mode (/{robot_id}/plem/set_mode). One goal runs at a time; a BRAKED goal is also admitted
+# while another transition runs and preempts it. A goal for the current mode, or one the safety state forbids,
+# is rejected. Goals cannot be cancelled.
+plem_msgs/RobotMode target_robot_mode  # BRAKED, TRAJECTORY or FREEDRIVE
+---
+bool success
+string message                         # the mode reached, or why the transition failed
+---
+plem_msgs/RobotMode current_robot_mode
+plem_msgs/SafetyMode current_safety_mode

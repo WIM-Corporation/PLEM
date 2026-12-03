@@ -8,7 +8,7 @@
 /// ErrorCode (a test declaring `error_code_pdo` points its axis at a layout
 /// that maps it). The synthetic model/ServoInfo fixtures declare this, so the
 /// declared path is what they exercise; the scanned path has its own pins
-/// (test_ethercat_bus_scanned_fake_master.cpp: the fake serves this same
+/// (test_master_scanned_fake_master.cpp: the fake serves this same
 /// layout as a scan).
 
 #pragma once

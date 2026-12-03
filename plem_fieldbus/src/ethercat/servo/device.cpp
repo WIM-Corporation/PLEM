@@ -31,6 +31,7 @@ DeviceServo::DeviceServo(ec_master_t* master, uint32_t slave_position, const Ser
       channels_(servo_info.factors),
       mode_display_timing_(servo_info.mode_display_timing),
       is_initialized_(false),
+      position_reads_zero_until_loaded_(servo_info.position_reads_zero_until_loaded),
       position_endless_(servo_info.position_endless) {
     // The declared mode is the 0x6060 command byte (sent every cycle from the
     // first frame on); get_modes_of_operation() reads it back. read() only ever
@@ -81,7 +82,7 @@ core::Result<void> DeviceServo::register_PDOs(ec_pdo_entry_reg_t* domain_regs, u
     pdo_entries.swap(mapped);
 
     // Optional-PDO role: ErrorCode only. The explicit declaration is the
-    // positive evidence that the slave maps the object (bus initialize()
+    // positive evidence that the slave maps the object (bus configure()
     // validated it against any declared layout); undeclared means it is not
     // registered.
     if (error_code_pdo_.index != 0) {
@@ -94,7 +95,7 @@ core::Result<void> DeviceServo::register_PDOs(ec_pdo_entry_reg_t* domain_regs, u
 
 bool DeviceServo::pdo_mapping_carries(uint16_t index) const noexcept {
     // Index existence only; the declared layout passed semantic validation
-    // at bus initialize() (non-null, null lists rejected); this filter just
+    // at bus configure() (non-null, null lists rejected); this filter just
     // drops the optional roles the slave does not map (a gap's index 0 never
     // matches a role).
     for (uint8_t i = 0; i < pdo_layout_->sync_count; ++i) {
@@ -281,6 +282,17 @@ void DeviceServo::read(const uint8_t* domain_pd) noexcept {
     }
 }
 
+void DeviceServo::track_position_load(bool operational) noexcept {
+    if (!position_reads_zero_until_loaded_) {
+        return;
+    }
+    if (!operational || get_servo_state() == ServoState::NOT_READY_TO_SWITCH_ON) {
+        position_loaded_ = false;
+    } else if (pdo_data_.position_actual_value_word != 0) {
+        position_loaded_ = true;
+    }
+}
+
 void DeviceServo::observe_endless_position() noexcept {
     const int32_t word = pdo_data_.position_actual_value_word;
     if (!is_initialized_) {
@@ -358,7 +370,7 @@ OperationMode DeviceServo::get_modes_of_operation() const {
     return static_cast<OperationMode>(pdo_data_.modes_of_operation);
 }
 
-bool DeviceServo::set_command(NewtonMeter torque) {
+bool DeviceServo::set_target_torque(NewtonMeter torque) {
     // Reject a non-finite command before the clamp. std::clamp passes NaN straight
     // through (both NaN < lo and hi < NaN are false), so clamping alone would store NaN,
     // and the RT write() would then cast NaN→int16 (UB) into the drive's
@@ -425,6 +437,10 @@ bool DeviceServo::transition_state(ServoState target_state) {
     return true;
 }
 
+void DeviceServo::hold_operation_enabled_word(uint16_t control_word) noexcept {
+    pdo_data_.controlword = control_word;
+}
+
 bool DeviceServo::is_faulted() const {
     return state_machine_.is_faulted();
 }
@@ -443,7 +459,7 @@ bool DeviceServo::fault_reset_eligible() const {
     return state_machine_.status_recognized() && state_machine_.get_current_state() == ServoState::FAULT;
 }
 
-bool DeviceServo::reset_fault() {
+bool DeviceServo::try_request_fault_reset() {
     if (!fault_reset_eligible() || reset_pulse_owed_ > 1) {
         return false;
     }

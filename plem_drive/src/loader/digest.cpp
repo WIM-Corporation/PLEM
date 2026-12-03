@@ -35,7 +35,7 @@ namespace {
 // asks that this comment be re-read. The number is the LP64 / libstdc++
 // layout (aarch64 and x86_64 agree), so the pin is checked on LP64 only.
 #if defined(__LP64__)
-static_assert(sizeof(models::DriveModelSpec<1>) == 1928,
+static_assert(sizeof(models::DriveModelSpec<1>) == 1936,
               "DriveModelSpec changed — serialize the new field in digest.cpp, then update this pin");
 #endif
 
@@ -188,6 +188,9 @@ void put_axis(Lines& lines, const std::string& key, const models::AxisSpec& axis
     // Written only when declared: an axis without it keeps its digest.
     if (axis.position_before_enable_index != 0) {
         lines.put(key + ".position_before_enable_index", axis.position_before_enable_index);
+    }
+    if (axis.position_reads_zero_until_loaded) {
+        lines.put(key + ".position_reads_zero_until_loaded", true);
     }
 }
 

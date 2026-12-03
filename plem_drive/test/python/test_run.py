@@ -469,7 +469,7 @@ def test_the_buses_rebench_reasons_carry_the_file_placeholder_run_fills_in():
         / "ethercat"
     )
     advice = "(`plem drive run <file>` on a terminal offers the bench)"
-    for source in ("bus.cpp", "pdo_scan.cpp"):
+    for source in ("master.cpp", "pdo_scan.cpp"):
         assert advice in (fieldbus / source).read_text(), source
 
 
@@ -676,7 +676,7 @@ def test_a_bus_of_that_name_already_up_is_refused_before_anything_starts(
 def test_the_plotted_message_has_no_bounded_sequence():
     # PlotJuggler's ROS 2 plugin reads `T[<=N]` as a fixed array of N and fails
     # to decode every message ("decode: not enough data").
-    from plem_rt_msgs.msg import RtRawBatch
+    from plem_msgs.msg import RtRawBatch
     from rosidl_parser.definition import BoundedSequence
 
     bounded = [

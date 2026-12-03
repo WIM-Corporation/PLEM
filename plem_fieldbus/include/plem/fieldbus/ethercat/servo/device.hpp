@@ -124,7 +124,7 @@ class DeviceServo final : public DeviceBase {
     /// owes only the falling edge accepts, and write() holds the request over
     /// it, exactly as with a one-frame pulse.
     /// @return true iff the request was accepted (not "the drive reset").
-    bool reset_fault();
+    bool try_request_fault_reset();
 
     /// @brief Off-RT request: post a fault-reset request without reading any
     /// state. Eligibility is re-decided at publication time inside write(),
@@ -135,7 +135,7 @@ class DeviceServo final : public DeviceBase {
 
     /// @brief Drop any request that has not been published yet.
     ///
-    /// The run boundary owns this: a request posted while the controller was
+    /// The run boundary owns this: a request posted while DriveLoop was
     /// stopped must not fire on the next run's first recognized FAULT. The
     /// contract is "not consumed by the next run", not "the flag reads false
     /// immediately after stop()".
@@ -186,7 +186,7 @@ class DeviceServo final : public DeviceBase {
 
     /// @brief Write the declared sync-manager/PDO mapping to this slave
     /// (PREOP, before master activation). Called by
-    /// EtherCATBus::configure_PDOs() once per slave (the axes of a multi-axis
+    /// Master::configure_PDOs() once per slave (the axes of a multi-axis
     /// slave share one ec_slave_config_t) and only for declared slaves; a
     /// scanned slave keeps the mapping the master found (never called).
     core::Result<void> apply_pdo_mapping();
@@ -196,7 +196,7 @@ class DeviceServo final : public DeviceBase {
      * @param torque Target torque in N·m (clamped to configured limits)
      * @return true if torque was within limits, false if clamping occurred
      */
-    bool set_command(NewtonMeter torque);
+    bool set_target_torque(NewtonMeter torque);
 
     // Getters in physical units
     Radian get_actual_position() const;
@@ -210,9 +210,16 @@ class DeviceServo final : public DeviceBase {
     /// @brief CiA 402 error code (0x603F) from the current frame, storage
     /// only. Nonzero only while the drive reports a code and the model
     /// declared the ErrorCode optional-PDO role; stays 0 otherwise. The single
-    /// consumer is the controller fault path (RtEventEmitter carries it in
+    /// consumer is DriveLoop's fault path (RtEventEmitter carries it in
     /// SERVO_FAULT.value with the joint id); this device emits nothing.
     uint16_t error_code() const;
+
+    /// @brief Replace the standing controlword with a model-declared
+    /// Operation-Enabled hold word (Cia402OperationEnabledHold). RT; the
+    /// caller decides when (should_hold_operation_enabled_word). The next
+    /// transition_state() overwrites it with its row word, and write() still
+    /// owns the fault-reset pulse on top of the standing word.
+    void hold_operation_enabled_word(uint16_t control_word) noexcept;
 
     // Additional state helpers
     bool can_transition_to(ServoState target_state) const {
@@ -227,6 +234,33 @@ class DeviceServo final : public DeviceBase {
     bool is_initialized() const {
         return is_initialized_;
     }
+
+    /// @brief Is 0x6064 this drive's true position? Always true unless the
+    /// drive reads 0 until loaded (ServoInfo::position_reads_zero_until_loaded);
+    /// such a drive is loaded as tracked by track_position_load().
+    [[nodiscard]] bool position_loaded() const noexcept {
+        return !position_reads_zero_until_loaded_ || position_loaded_;
+    }
+
+    /// @brief Does the 0x6064 word last read carry a position? False only while a
+    /// drive that reads 0 until loaded (ServoInfo::position_reads_zero_until_loaded)
+    /// reads 0; a true word of 0 on such a drive is not told apart. The working
+    /// counter and the slave state are not consulted.
+    [[nodiscard]] bool position_reported() const noexcept {
+        return !position_reads_zero_until_loaded_ || pdo_data_.position_actual_value_word != 0;
+    }
+
+    /// ServoInfo::position_reads_zero_until_loaded: the declaration, immutable.
+    [[nodiscard]] bool position_reads_zero_until_loaded() const noexcept {
+        return position_reads_zero_until_loaded_;
+    }
+
+    /// @brief One cycle of the load tracking, after read(): unloaded while the
+    /// slave is out of OP (`operational` false — a stale image proves nothing)
+    /// or the drive reports NOT_READY_TO_SWITCH_ON (booting), loaded on the
+    /// first other frame with a nonzero 0x6064 word, otherwise unchanged. No
+    /// effect on a drive that does not declare it. RT-safe, sequencing thread.
+    void track_position_load(bool operational) noexcept;
 
     /// @brief Stand in `word` for 0x6064 until the drive reports a nonzero
     /// position of its own (ServoInfo::position_before_enable_index). Init
@@ -282,6 +316,8 @@ class DeviceServo final : public DeviceBase {
     ModeDisplayTiming mode_display_timing_;  // declared 0x6061 reporting timing (ServoInfo::mode_display_timing)
     bool is_initialized_;                    // Device initialization status (PDO communication established)
     std::optional<int32_t> position_seed_;   // 0x6064 stand-in until the drive reports its own (init-set, RT-cleared)
+    bool position_reads_zero_until_loaded_;  // ServoInfo::position_reads_zero_until_loaded
+    bool position_loaded_{false};            // track_position_load()'s latch (sequencing thread)
 
     // Endless axis (ServoInfo::position_endless). The count is the hardware
     // count (acc ≡ last valid 0x6064 word mod 2^32); the angles are joint frame.

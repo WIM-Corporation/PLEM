@@ -18,7 +18,7 @@ namespace plem::drive::ros {
 
 namespace {
 
-using plem_rt_msgs::msg::RtRawBatch;
+using plem_msgs::msg::RtRawBatch;
 
 constexpr auto kRtRawStream = plem::core::monitoring::StreamTraits<plem::core::monitoring::RtSample>::descriptor;
 

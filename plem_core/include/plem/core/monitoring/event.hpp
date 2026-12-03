@@ -23,7 +23,7 @@ constexpr uint8_t kJointIdNotApplicable = 0xFF;
  * A number, once assigned, is never reused. No core event type takes these numbers.
  * Never reused: 0x20, 0x21, 0x30, 0x44, 0x48, 0x49, 0x51, 0x5A, 0x5B, 0x5D,
  * 0x5E, 0xF0; left to event types defined above the core: 0x45-0x47,
- * 0x4A-0x4D, 0x55-0x57.
+ * 0x4A-0x4D, 0x55-0x57, 0x63.
  */
 enum class EventType : uint8_t {
     // Safety events (0x40-0x4F)
@@ -33,13 +33,18 @@ enum class EventType : uint8_t {
     PROTECTIVE_STOP_CLEAR = 0x41,  ///< Protective stop cleared
     BRAKE_ENGAGE = 0x42,           ///< Brake engaged
     BRAKE_RELEASE = 0x43,          ///< Brake released
-    /// A drive-layer axis set the INTERNAL protective stop: joint = the axis,
+    /// A DriveLoop check stopped an axis: in the drive role (DriveLoopConfig::Drive)
+    /// it sets the INTERNAL protective stop, in the command role
+    /// (DriveLoopConfig::Command) EXTERNAL. joint = the axis,
     /// error_code = LimitStopReason, value = the offending value in the
     /// reason's unit (NaN when there is none). One per violating axis, where
-    /// the stop is newly set; not paired with the brake step's PROTECTIVE_STOP
+    /// the stop is newly set; in the command role also at each axis's
+    /// undecodable onset, even under a stop already set, and per axis whose
+    /// position word does not decode when a brake release covering it is
+    /// refused. Not paired with the brake step's PROTECTIVE_STOP
     /// (a command violation precedes it by one cycle).
     LIMIT_STOP = 0x4E,
-    /// A drive-layer stop (EtherCATController::request_ramp_stop) was not confirmed
+    /// A drive-layer stop (DriveLoop::request_ramp_stop) was not confirmed
     /// by its planned deceleration plus the settle margin: Quick stop is
     /// commanded to every enabled drive. error_code = 0, value = seconds since
     /// the request.

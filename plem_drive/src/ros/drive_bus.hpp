@@ -18,15 +18,15 @@
 #include <string>
 #include <thread>
 
-#include <plem_drive_msgs/msg/drive_info.hpp>
-#include <plem_drive_msgs/msg/drive_status.hpp>
-#include <plem_rt_msgs/msg/rt_event.hpp>
+#include <plem_msgs/msg/drive_info.hpp>
+#include <plem_msgs/msg/drive_status.hpp>
+#include <plem_msgs/msg/rt_event.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <plem/core/result.hpp>
 #include <plem/drive/drive_host.hpp>
 #include <plem/drive/drive_model_file.hpp>
-#include <plem/fieldbus/ethercat/controller.hpp>
+#include <plem/fieldbus/ethercat/drive_loop.hpp>
 
 #include "plem/drive/ros/control_command_service.hpp"
 #include "plem/drive/ros/rt_raw_batcher.hpp"
@@ -99,14 +99,14 @@ class DriveBus {
     std::unique_ptr<IDriveHost> host_;
     size_t axes_ = 0;
     bool unapproved_motion_ = false;
-    rclcpp::Publisher<plem_drive_msgs::msg::DriveStatus>::SharedPtr status_pub_;
-    rclcpp::Publisher<plem_rt_msgs::msg::RtEvent>::SharedPtr rt_event_pub_;
-    rclcpp::Publisher<plem_drive_msgs::msg::DriveInfo>::SharedPtr info_pub_;  ///< kept alive: its one sample is latched
+    rclcpp::Publisher<plem_msgs::msg::DriveStatus>::SharedPtr status_pub_;
+    rclcpp::Publisher<plem_msgs::msg::RtEvent>::SharedPtr rt_event_pub_;
+    rclcpp::Publisher<plem_msgs::msg::DriveInfo>::SharedPtr info_pub_;  ///< kept alive: its one sample is latched
     std::shared_ptr<ControlCommandService> command_service_;
     std::unique_ptr<RtRawBatcher> rt_raw_;
     std::atomic<bool> draining_{false};
     std::thread drain_thread_;
-    plem_drive_msgs::msg::DriveStatus status_;  ///< prototype: sizes fixed at construction
+    plem_msgs::msg::DriveStatus status_;  ///< prototype: sizes fixed at construction
     uint8_t status_ticks_ = 0;
 };
 

@@ -7,6 +7,8 @@
 
 #include <fmt/format.h>
 
+#include "plem/fieldbus/ethercat/config/configuration.hpp"
+
 namespace plem::fieldbus::ethercat {
 
 namespace {
@@ -139,8 +141,19 @@ std::string check_structure(const SlavePdoMapping& layout) {
                 return fmt::format("PDO 0x{:04x}: entry_count {} with null entries", pdo.index, pdo.entry_count);
             }
             for (uint8_t e = 0; e < pdo.entry_count; ++e) {
-                if (pdo.entries[e].bit_length == 0) {
+                const PdoEntryMapping& entry = pdo.entries[e];
+                if (entry.bit_length == 0) {
                     return fmt::format("PDO 0x{:04x} entry {}: bit_length 0", pdo.index, e);
+                }
+                // The frame carries every output entry each cycle, whatever
+                // the core registers; a drive may couple a brake output to
+                // the digital outputs (is_cia402_digital_outputs).
+                if (sm.output && is_cia402_digital_outputs(entry.index)) {
+                    return fmt::format(
+                        "PDO 0x{:04x} in output sync manager {} maps 0x{:04x}:{:02x}, the CiA 402 digital outputs of "
+                        "channel {} — the frame carries it every cycle, and a drive may couple a brake output to "
+                        "these outputs. Map the digital outputs only in an input PDO, or remove the entry.",
+                        pdo.index, sm.sm_index, entry.index, entry.subindex, (entry.index - 0x6000) / 0x800 + 1);
                 }
             }
         }
@@ -232,6 +245,11 @@ std::string check_axis(const SlavePdoMapping& layout, size_t axis_no, const Axis
             axis_no, axis.od_offset, static_cast<int>(axis.mode));
     }
     for (RoleSpec role : kStandardRoles) {
+        // ABSENT: the drive has no Modes-of-operation objects (0x6060 command,
+        // 0x6061 display), so the layout cannot map them and they are not asked for.
+        if (axis.mode_objects_absent && (role.base_index == 0x6060 || role.base_index == 0x6061)) {
+            continue;
+        }
         role.required = role.required || role.base_index == mode_target(axis.mode);
         if (std::string error = check_role(layout, axis_no, axis, role, resolved); !error.empty()) {
             return error;

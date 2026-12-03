@@ -16,7 +16,7 @@
 #include <type_traits>
 #include <vector>
 
-#include <plem_rt_msgs/msg/rt_raw_batch.hpp>
+#include <plem_msgs/msg/rt_raw_batch.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include "ros/rt_raw_relay.hpp"
@@ -25,7 +25,7 @@ namespace plem::drive::ros {
 namespace {
 
 using namespace std::chrono_literals;
-using plem_rt_msgs::msg::RtRawBatch;
+using plem_msgs::msg::RtRawBatch;
 
 /// A message array as a std::vector, to compare with a literal.
 template <typename Values>

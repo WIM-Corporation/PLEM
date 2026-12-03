@@ -102,13 +102,13 @@ constexpr bool same_effects(const auto& decision, const ExpectedEffects& expecte
 /// Control-leg oracle: the contract of decide_control_brake as expectations.
 /// 1. Pending resolution first: brakes observed engaged (motion not possible)
 ///    wins over the stop having cleared while motion was still possible.
-/// 2. A trigger (rising edge or mode trip) forces the engage of every joint,
+/// 2. A trigger (rising edge or stop_trigger — any of DriveLoop's stop causes) forces the engage of every joint,
 ///    emits the stop and leaves the engage pending.
 /// Nothing else: releases and user engages belong to the request leg.
 constexpr bool control_row_matches_oracle(const BrakeControlInputs& in, const BrakeLogicState& state) {
     const auto d = decide_control_brake(in, state, kAll);
 
-    const bool triggered = (in.protective_stop_active && !state.last_protective_stop_active) || in.mode_trip;
+    const bool triggered = (in.protective_stop_active && !state.last_protective_stop_active) || in.stop_trigger;
     const bool motion_possible = in.motion_possible == TriState::YES;
     const bool engage_seen = state.engage_pending && !motion_possible;
     const bool stop_cleared = state.engage_pending && motion_possible && !in.protective_stop_active;
@@ -137,7 +137,7 @@ constexpr bool control_domain_matches_oracle() {
                     for (int trip = 0; trip < 2; ++trip) {
                         const BrakeControlInputs in{.motion_possible = motion,
                                                     .protective_stop_active = protective_stop != 0,
-                                                    .mode_trip = trip != 0};
+                                                    .stop_trigger = trip != 0};
                         const BrakeLogicState state{last_protective_stop != 0, pending != 0};
                         if (!control_row_matches_oracle(in, state)) {
                             return false;
@@ -276,7 +276,7 @@ TEST(BrakeControlDecide, ModeTripTriggersTheForcedEngageUnderAnActiveStop) {
     // P-STOP-recovery freedrive with the brakes open. A mode trip is a fresh
     // trigger: forced engage + PROTECTIVE_STOP, pending set.
     const auto d = decide_control_brake(
-        {.motion_possible = TriState::YES, .protective_stop_active = true, .mode_trip = true}, {true, false}, kAll);
+        {.motion_possible = TriState::YES, .protective_stop_active = true, .stop_trigger = true}, {true, false}, kAll);
     const std::vector<BrakeEffect> expected = {{BrakeEffectKind::START_FORCED_ENGAGE, kAll},
                                                {BrakeEffectKind::EMIT_PROTECTIVE_STOP, 0}};
     EXPECT_EQ(effects_of(d), expected);
@@ -285,7 +285,7 @@ TEST(BrakeControlDecide, ModeTripTriggersTheForcedEngageUnderAnActiveStop) {
 
 TEST(BrakeControlDecide, ModeTripCoincidingWithTheRisingEdgeTriggersOnce) {
     const auto d = decide_control_brake(
-        {.motion_possible = TriState::YES, .protective_stop_active = true, .mode_trip = true}, {false, false}, kAll);
+        {.motion_possible = TriState::YES, .protective_stop_active = true, .stop_trigger = true}, {false, false}, kAll);
     const std::vector<BrakeEffect> expected = {{BrakeEffectKind::START_FORCED_ENGAGE, kAll},
                                                {BrakeEffectKind::EMIT_PROTECTIVE_STOP, 0}};
     EXPECT_EQ(effects_of(d), expected) << "one trigger, one pair — never two forced engages";

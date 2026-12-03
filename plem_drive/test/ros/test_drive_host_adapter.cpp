@@ -27,7 +27,7 @@
 
 #include <plem/drive/drive_model_file.hpp>
 #include <plem/drive/models/drive_model_spec.hpp>
-#include <plem/fieldbus/ethercat/bus.hpp>
+#include <plem/fieldbus/ethercat/master.hpp>
 
 #include "ros/drive_host_adapter.hpp"
 
@@ -36,13 +36,13 @@ namespace {
 
 using plem::drive::DriveHostParams;
 using plem::drive::models::DriveModelSpec;
-using plem::fieldbus::ethercat::EtherCATBus;
+using plem::fieldbus::ethercat::Master;
 
 /// Instantiates `make_drive_host<N>` for one N and pins that the value gate's
 /// refusal arrives unedited.
 template <size_t N>
 void expect_value_gate_refusal() {
-    auto result = make_drive_host<N>(DriveModelSpec<N>{}, std::make_shared<EtherCATBus>(0), DriveHostParams{});
+    auto result = make_drive_host<N>(DriveModelSpec<N>{}, std::make_shared<Master>(0), DriveHostParams{});
     ASSERT_FALSE(result) << "N = " << N;
     EXPECT_NE(result.message().find("[DriveHost] model spec"), std::string::npos)
         << "N = " << N << ": " << result.message();

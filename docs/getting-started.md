@@ -282,11 +282,11 @@ The bus also has its own interfaces:
 | Interface | Type | Meaning |
 |---|---|---|
 | `/<bus.name>/joint_states` | `sensor_msgs/JointState` | Measured position, velocity, torque (from `joint_state_broadcaster`, at about 100 Hz, the cycle rate when slower; every cycle is on `rt_raw`); names are the file's axis names |
-| `/<bus.name>/plem_drive/status` | `plem_drive_msgs/DriveStatus` | Protective stop, `operation_enabled` (every axis in Operation enabled and in its declared mode), brakes, `statusword` (0x6041). A level report, not a timing source |
-| `/<bus.name>/plem_drive/rt_events` | `plem_rt_msgs/RtEvent` | Events. An event's time is its `monotonic_ns` (`header.stamp` is the publish time) |
-| `/<bus.name>/rt_raw` | `plem_rt_msgs/RtRawBatch` | Every control cycle, up to 40 cycles (or 40 ms) per message, best effort: measured values, `applied_command` (the target actually sent that cycle, in the axis's mode unit, after clamping and rounding), `command_position`/`command_velocity` (the command given to `csp`/`csv` axes), timing, working counter, `dc_sync_monitor_ns` (always 0 with `sync_mode: drive_default`; 4294967295 = no value that cycle). Every axis of the bus (up to 8); `axis_count` says how many |
-| `/<bus.name>/plem_drive/info` | `plem_drive_msgs/DriveInfo` | Published once and latched: the scanned mapping digests and each axis's `modes_of_operation` (10 `cst`, 8 `csp`, 9 `csv`) |
-| `/<bus.name>/plem_drive/control_command` | `plem_rt_msgs/srv/SetControlCommand` | `release_brake` = enable. `protective_stop` = stop (section 6: on a bus without a torque axis a ramp to rest, then the brakes; otherwise disable at once). `reset_error` = drive fault reset and protective-stop clear (asynchronous: watch `status`). `free_drive` is always refused. `protective_stop` with `release_brake` or `free_drive` in one request: the stop runs; `release_brake`, `free_drive` and `reset_error` in that request are ignored, and the response is `success: false` naming them. |
+| `/<bus.name>/plem_drive/status` | `plem_msgs/DriveStatus` | Protective stop, `operation_enabled` (every axis in Operation enabled and in its declared mode), brakes, `statusword` (0x6041). A level report, not a timing source |
+| `/<bus.name>/plem_drive/rt_events` | `plem_msgs/RtEvent` | Events. An event's time is its `monotonic_ns` (`header.stamp` is the publish time) |
+| `/<bus.name>/rt_raw` | `plem_msgs/RtRawBatch` | Every control cycle, up to 40 cycles (or 40 ms) per message, best effort: measured values, `applied_command` (the target actually sent that cycle, in the axis's mode unit, after clamping and rounding), `command_position`/`command_velocity` (the command given to `csp`/`csv` axes), timing, working counter, `dc_sync_monitor_ns` (always 0 with `sync_mode: drive_default`; 4294967295 = no value that cycle). Every axis of the bus (up to 8); `axis_count` says how many |
+| `/<bus.name>/plem_drive/info` | `plem_msgs/DriveInfo` | Published once and latched: the scanned mapping digests and each axis's `modes_of_operation` (10 `cst`, 8 `csp`, 9 `csv`) |
+| `/<bus.name>/plem_drive/control_command` | `plem_msgs/srv/SetControlCommand` | `release_brake` = enable. `protective_stop` = stop (section 6: on a bus without a torque axis a ramp to rest, then the brakes; otherwise disable at once). `reset_error` = drive fault reset and protective-stop clear (asynchronous: watch `status`). `free_drive` is always refused. `protective_stop` with `release_brake` or `free_drive` in one request: the stop runs; `release_brake`, `free_drive` and `reset_error` in that request are ignored, and the response is `success: false` naming them. |
 
 The controller manager runs on its own clock beside the bus loop, so the loop can read a sample late; how a `csp`
 command is kept from tripping the one-cycle step check then is in
@@ -353,7 +353,7 @@ On a bus with a `csv` or `cst` axis, stream first, then reset, and keep `stream(
   leading `/` is accepted). It waits for its robot description, joint states and status; with no such bus it
   raises `DriveError` naming the bus once the timeout passes. `bus.axes` (names), `bus.positions` and
   `bus.velocities` (dicts), `bus["axis"].position`, `.velocity` and `.move_to(x)`; `bus.status` is the bus's
-  latest `plem_drive_msgs/DriveStatus` (`operation_enabled` as a bool, the `brake_engaged` and `protective_stop` bit
+  latest `plem_msgs/DriveStatus` (`operation_enabled` as a bool, the `brake_engaged` and `protective_stop` bit
   masks, `statusword`).
 - `reset()` sends `reset_error` (drive faults and the protective stop) and waits until the bus reports neither. It
   raises `DriveError` naming the protective stop's source and the axes in fault. The source is INTERNAL (a limit
@@ -418,7 +418,7 @@ On a bus with a `csv` or `cst` axis, stream first, then reset, and keep `stream(
 ## 5. Release the brakes
 
 ```bash
-ros2 service call /my_drive/plem_drive/control_command plem_rt_msgs/srv/SetControlCommand '{release_brake: true}'
+ros2 service call /my_drive/plem_drive/control_command plem_msgs/srv/SetControlCommand '{release_brake: true}'
 ```
 
 (`Bus.release()` does the same.) With `fault_reset.policy: none`, a drive in fault does not enable: many drives latch an alarm when the bus stops, so

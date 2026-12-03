@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// @file bus_setup.cpp
-/// @brief From a drive spec to a configured EtherCAT bus; the contract is in
-/// bus_setup.hpp.
+/// @brief From a drive spec to the parts of an EtherCAT bus Setup; the
+/// contract is in bus_setup.hpp.
 
 #include "plem/drive/bus_setup.hpp"
 
@@ -106,29 +106,8 @@ fieldbus::ethercat::ServoInfo make_servo_info(const models::SlaveSpec& slave, co
         .error_code_pdo = axis.error_code_pdo,
         .fault_reset_pulse_ms = fault_reset_pulse_ms,
         .position_before_enable_index = axis.position_before_enable_index,
+        .position_reads_zero_until_loaded = axis.position_reads_zero_until_loaded,
     };
-}
-
-void configure_bus(fieldbus::ethercat::EtherCATBus& bus, std::chrono::microseconds cycle_time, bool dc_enable,
-                   std::vector<fieldbus::ethercat::ServoInfo> servo_infos,
-                   std::vector<std::shared_ptr<const PdoMappingStorage>> mappings) {
-    // Inject the active control period so the master send interval (and
-    // DC's frame-alignment check; SYNC0 itself is the drive's constant)
-    // tracks the deployed rate instead of the bus's 1 ms default.
-    bus.set_cycle_time_ns(static_cast<uint64_t>(cycle_time.count()) * 1000ULL);
-    // DC deployment knob. DC off: PLEM configures no synchronization; the
-    // drive runs its own setting.
-    // The bus fail-fasts at initialize() on enable + unregistered
-    // dc_assign_activate / missing injected period.
-    bus.set_dc_enable(dc_enable);
-    // The bus retains every declared mapping until destruction because the bus
-    // may outlive the caller (see PdoMappingStorage in bus_setup.hpp).
-    for (auto& mapping : mappings) {
-        bus.retain_pdo_mapping_storage(std::move(mapping));
-    }
-    if (!servo_infos.empty()) {
-        bus.set_servo_config(std::move(servo_infos));
-    }
 }
 
 }  // namespace plem::drive

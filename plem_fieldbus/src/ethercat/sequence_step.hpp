@@ -15,7 +15,7 @@ namespace plem::fieldbus::ethercat {
 // installed header): the one place that owns the per-cycle priority of the
 // CiA 402 walk (arrival > declared fault reset > proven engage fallback >
 // transition command), plus every stall/reset counter edge. The executor
-// (EtherCATController::execute_state_transitions) samples the drive into
+// (DriveLoop::execute_state_transitions) samples the drive into
 // values, calls the decision, and performs the effects; group settlement
 // physics and event emission stay on the executor side.
 //
@@ -78,7 +78,7 @@ enum class SequenceStepAction : uint8_t {
 /// which it does iff that axis is in a recognized FAULT. So the executor
 /// folds `commit_fault_reset(next, accepted)` after the effect (two-phase).
 /// "Accepted" is about the request, not the wire and not the drive; see
-/// DeviceServo::reset_fault. An accepted request can still fail to publish:
+/// DeviceServo::try_request_fault_reset. An accepted request can still fail to publish:
 /// if the frame owes a falling edge it is held one cycle, and a discard on
 /// that next cycle spends the attempt without ever putting bit 7 on the wire.
 struct SequenceStepDecision {

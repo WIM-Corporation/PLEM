@@ -3,11 +3,14 @@
 
 /// @file drive_safety.hpp
 /// @brief Drive-layer RT safety decision: a pure constexpr predicate
-/// (decision = pure function, effect = caller). Consumed by EtherCATController's RT loop when a
-/// host declares drive limits (set_drive_limits): a host without a control
+/// (decision = pure function, effect = caller). Consumed by DriveLoop's RT loop when a
+/// host declares drive limits (DriveLoopConfig::Drive): a host without a control
 /// thread of its own (DriveHost) cannot own the torque gate and the INTERNAL
-/// protective stop, so the loop owns both. A host that declares no drive limits gates
-/// and zeroes torque in its own control thread.
+/// protective stop, so the loop owns both. A host with its own control thread
+/// that streams csp/csv commands (DriveLoopConfig::Command) keeps the limits and
+/// the reset; the loop uses the gate and the command checks here and latches
+/// EXTERNAL. A host that declares neither gates and zeroes torque in its own
+/// control thread.
 
 #pragma once
 
@@ -113,7 +116,7 @@ inline constexpr int64_t kQuickStopTimeoutNs = 2'000'000'000;
     return static_cast<int64_t>(std::min(kMaxSeconds, std::abs(velocity) / deceleration) * 1e9);
 }
 
-/// A requested stop (EtherCATController::request_ramp_stop): DECELERATING while the
+/// A requested stop (DriveLoop::request_ramp_stop): DECELERATING while the
 /// loop ramps every csp and csv command to rest, QUICK_STOP once that was not
 /// confirmed in time and the drives ramp down on their own.
 enum class RampStopPhase : uint8_t {

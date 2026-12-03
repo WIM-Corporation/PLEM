@@ -9,12 +9,11 @@ Library `plem_fieldbus` (shared), headers under `include/plem/fieldbus/`:
 
 | Header | What it is |
 |---|---|
-| `cia402_bus.hpp` | `ICiA402Bus` — the bus interface for assembly and fault reset (the RT loop and the status read take the concrete `EtherCATBus`) |
 | `cia402_profile.hpp`, `ethercat/state_machine.hpp` | The CiA 402 state-machine transitions and `ServoStateMachine`, which walks a drive through them |
 | `watchdog.hpp` | The working-counter watchdog and command-freshness checks |
-| `ethercat/bus.hpp` | `EtherCATBus`, the `ICiA402Bus` on the IgH master |
-| `ethercat/controller.hpp`, `ethercat/controller_config.hpp` | `EtherCATController<DOF>`, the RT EtherCAT loop (its thread lifecycle and RT scheduling), and its `ControllerConfig` |
-| `ethercat/brake_logic.hpp`, `ethercat/drive_safety.hpp` | Brake decisions, and the protective-stop decision the RT loop makes from the declared drive limits (`set_drive_limits()`, which `start()` requires on a `csp` or `csv` axis) |
+| `ethercat/master.hpp` | `ethercat::Master`, the bus on the IgH master: one `configure(Setup)` (or `probe(Setup)`) brings it up from a `Master::Setup` (cycle, DC, servos, IO, startup and stored SDOs, expected identity) |
+| `ethercat/drive_loop.hpp`, `ethercat/drive_loop_config.hpp` | `DriveLoop<DOF>`, the RT EtherCAT loop (its thread lifecycle and RT scheduling), and its `DriveLoopConfig` |
+| `ethercat/brake_logic.hpp`, `ethercat/drive_safety.hpp` | Brake decisions, and the protective-stop decision the RT loop makes from the declared drive limits (`DriveLoopConfig::role`: `start()` refuses a `csp` or `csv` axis with no role; the drive host sets `Drive` — `Command` is the separate stack's, see [`docs/api-scope.md`](../docs/api-scope.md)) |
 | `ethercat/pdo_layout_validation.hpp`, `ethercat/pdo_scan.hpp` | Checks of a declared PDO mapping, and reading back the mapping a slave reports |
 | `ethercat/device_base.hpp`, `ethercat/io_device_factory.hpp` | The IO extension point: an IO slave's device is a `DeviceBase` the application supplies through an `IODeviceFactory` (the bus has no default IO device) |
 

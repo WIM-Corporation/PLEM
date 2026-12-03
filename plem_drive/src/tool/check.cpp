@@ -78,7 +78,7 @@ std::string_view mode_word(fieldbus::OperationMode mode) {
     }
 }
 
-/// What the bus's startup check (initialize() Step 0) answers for this
+/// What the bus's startup check (configure() Step 0) answers for this
 /// file, run on the injection the bus would be handed; ok =
 /// accepted. A scanned slave's mapping is checked only after the scan.
 template <size_t N>

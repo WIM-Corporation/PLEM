@@ -68,7 +68,7 @@ using Loaded = core::Result<DriveModelSpecAny>;
 /// C++ spellings a file author cannot act on; no refusal may carry one.
 constexpr std::string_view kCppSymbols[] = {
     "kVendorId",     "kPdoLayout",         "kCia402Profile",          "kServoSpecs", "kModeDisplayTiming",
-    "DeviceServo::", "ICiA402Bus::",       "Cia402TransitionProfile", "SlaveSpec",   "[DriveHost]",
+    "DeviceServo::", "Master::",           "Cia402TransitionProfile", "SlaveSpec",   "[DriveHost]",
     "NONE",          "BOUNDED_AUTO_RESET", "fault_reset_pacing",
 };
 
@@ -675,28 +675,17 @@ TEST(DriveModelFile, WriteCycleTimeTakesOnlyTrue) {
         "slaves[0].dc");
 }
 
-/// Keeps what the assembly injected, then stops create() at initialize()
-/// (this target has no master).
-class InjectionProbeBus : public fieldbus::test::EtherCATBusTestProbe {
-  public:
-    using fieldbus::test::EtherCATBusTestProbe::EtherCATBusTestProbe;
-    core::Result<void> initialize() override {
-        servos = injected_servo_config();
-        return core::Result<void>::error("probe: no master");
-    }
-    std::vector<fieldbus::ethercat::ServoInfo> servos;
-};
-
 TEST(DriveModelFile, WriteCycleTimeTravelsFromTheFileToTheBus) {
     // Every hop (file, slave spec, the axis's ServoInfo, the bus) keeps the flag.
     for (const bool declared : {true, false}) {
         SCOPED_TRACE(declared ? "declared" : "absent");
         const auto loaded = parse(declared ? maximal_writing_cycle_time("true") : std::string(kMaximal));
         ASSERT_TRUE(loaded) << loaded.message();
-        auto bus = std::make_shared<InjectionProbeBus>(0u);
-        ASSERT_FALSE(DriveHost<1>::create(as<1>(loaded), bus, DriveHostParams{})) << "the probe refuses initialize()";
-        ASSERT_EQ(bus->servos.size(), 1u);
-        EXPECT_EQ(bus->servos[0].dc_write_cycle_time, declared);
+        // The bus Setup DriveHost::create hands the bus.
+        const auto& spec = as<1>(loaded);
+        const auto setup = detail::drive_bus_setup(spec, detail::drive_bus_injection(spec).value());
+        ASSERT_EQ(setup.servos.value.size(), 1u);
+        EXPECT_EQ(setup.servos.value[0].dc_write_cycle_time, declared);
     }
 }
 
@@ -1520,6 +1509,28 @@ std::string bus_refusal(const DriveModelSpec<N>& spec) {
         .message();
 }
 
+TEST(DriveModelFile, TheBusRefusesAnSdoListNamingTheDigitalOutputsInAnyHexCase) {
+    // The file loads; the bus's startup check (and plem-drive check) refuses it.
+    for (const std::string_view index : {"0x60fe", "0x60FE", "0x60Fe", "0x68fE"}) {
+        for (const std::string_view subindex : {"0", "1", "0x02"}) {
+            SCOPED_TRACE(std::string(index) + ":" + std::string(subindex));
+            const std::string item = "{ index: " + std::string(index) + ", subindex: " + std::string(subindex) +
+                                     ", size: 4, value: 0xAAAA }";
+            const auto startup = parse(edited(one_drive_yaml(), "startup_sdo: []", "startup_sdo: [" + item + "]"));
+            ASSERT_TRUE(startup) << startup.message();
+            EXPECT_NE(bus_refusal(as<1>(startup)).find("startup SDO 0 ("), std::string::npos);
+            EXPECT_NE(bus_refusal(as<1>(startup)).find("names the CiA 402 digital outputs"), std::string::npos);
+            const auto stored = parse(stored_one_drive_yaml(item));
+            ASSERT_TRUE(stored) << stored.message();
+            EXPECT_NE(bus_refusal(as<1>(stored)).find("names the CiA 402 digital outputs"), std::string::npos);
+        }
+    }
+    const auto inputs = parse(edited(one_drive_yaml(), "startup_sdo: []",
+                                     "startup_sdo: [{ index: 0x60FD, subindex: 0, size: 4, value: 0 }]"));
+    ASSERT_TRUE(inputs) << inputs.message();
+    EXPECT_EQ(bus_refusal(as<1>(inputs)), "") << "0x60FD (digital inputs) is no digital output";
+}
+
 /// drives_yaml({1, 1}) written as one slave entry for both drives: the ring
 /// positions as a list, and one name, flip and zero offset per drive.
 std::string two_identical_drives_yaml() {
@@ -1610,9 +1621,22 @@ TEST(DriveModelFile, AMissingModeDisplayTimingIsPreEnable) {
     EXPECT_EQ(as<1>(loaded).axes[0].mode_display_timing, fieldbus::ModeDisplayTiming::PRE_ENABLE);
     expect_same(as<1>(loaded), as<1>(expected));
     EXPECT_EQ(digests_of(left_out), digests_of(written));
-    // Written, it is still one of the two values.
+    // Written, it is still one of the known values.
     expect_file_rejection(parse(edited(written, "mode_display_timing: pre_enable", "mode_display_timing: maybe")),
                           "slaves[0].axes[0].mode_display_timing");
+}
+
+TEST(DriveModelFile, AbsentModeDisplayTimingIsLoadedAndVoidsTheApproval) {
+    // `absent` = the drive has no 0x6060/0x6061. It is an input of the §7
+    // normalization, so writing it must change the digests (an approval of the
+    // same file with pre_enable does not carry over).
+    const std::string written = one_drive_yaml();
+    const std::string absent = edited(written, "mode_display_timing: pre_enable", "mode_display_timing: absent");
+    ASSERT_NE(absent, written) << "the edit must have found the key";
+    const auto loaded = parse(absent);
+    ASSERT_TRUE(loaded) << loaded.message();
+    EXPECT_EQ(as<1>(loaded).axes[0].mode_display_timing, fieldbus::ModeDisplayTiming::ABSENT);
+    EXPECT_NE(digests_of(absent), digests_of(written));
 }
 
 TEST(DriveModelFile, AMissingErrorCodePdoIsTheMappedErrorCode) {

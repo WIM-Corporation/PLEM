@@ -16,9 +16,9 @@ namespace plem::core {
  * Target position, velocity, and acceleration for one joint, in joint
  * coordinates (rad, rad/s, rad/s^2), not a PDO image: the bus loop encodes
  * the drive's target words from it.
- * Carried in-process in SharedJointData.
+ * Carried in-process in JointExchange.
  *
- * @note Trivially copyable (carried in SharedJointData's seqlock slots).
+ * @note Trivially copyable (carried in JointExchange's seqlock slots).
  * @realtime_safe
  */
 struct PLEM_CORE_PUBLIC JointTarget {
@@ -32,11 +32,11 @@ struct PLEM_CORE_PUBLIC JointTarget {
 /**
  * @brief Target values from the host motion API.
  *
- * Carried in SharedJointData::joint_target; a higher-layer host's control
+ * Carried in JointExchange::joint_target; a higher-layer host's control
  * thread consumes them and the bus loop reads them for monitoring.
  *
  * @tparam DOF Degrees of freedom (number of joints)
- * @note Trivially copyable (carried in SharedJointData's seqlock slots).
+ * @note Trivially copyable (carried in JointExchange's seqlock slots).
  * @realtime_safe No dynamic allocation
  */
 template <std::size_t DOF>
@@ -54,9 +54,9 @@ struct JointTargetValues {
  * Actual position, velocity, and torque for one joint, in joint coordinates
  * (rad, rad/s, Nm), not a PDO image: the bus loop decodes them from the
  * drive's actual-value words.
- * Carried in-process in SharedJointData (bus loop → host).
+ * Carried in-process in JointExchange (bus loop → host).
  *
- * @note Trivially copyable (carried in SharedJointData's seqlock slots).
+ * @note Trivially copyable (carried in JointExchange's seqlock slots).
  * @realtime_safe
  */
 struct PLEM_CORE_PUBLIC JointActual {
@@ -70,10 +70,10 @@ struct PLEM_CORE_PUBLIC JointActual {
 /**
  * @brief Actual values from all joints (bus loop → host)
  *
- * Carried in-process in SharedJointData::joint_actual.
+ * Carried in-process in JointExchange::joint_actual.
  *
  * @tparam DOF Degrees of freedom (number of joints)
- * @note Trivially copyable (carried in SharedJointData's seqlock slots).
+ * @note Trivially copyable (carried in JointExchange's seqlock slots).
  * @realtime_safe No dynamic allocation
  */
 template <std::size_t DOF>
@@ -89,7 +89,7 @@ struct JointActualValues {
  * the whole array.
  *
  * @tparam DOF Degrees of freedom (number of joints)
- * @note Trivially copyable (carried in SharedJointData's seqlock slots).
+ * @note Trivially copyable (carried in JointExchange's seqlock slots).
  * @realtime_safe No dynamic allocation
  */
 template <std::size_t DOF>

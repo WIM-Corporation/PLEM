@@ -113,7 +113,7 @@ largest wake latency, 3.4 µs, came in second 194. What caused these peaks was n
 
 ## Measure your own bus
 
-`tools/bench_report.py` is optional: `plem drive` does not need it. It needs ROS 2 and `plem_rt_msgs` (sourced as
+`tools/bench_report.py` is optional: `plem drive` does not need it. It needs ROS 2 and `plem_msgs` (sourced as
 for `plem drive run`), and numpy and matplotlib (`sudo apt install python3-numpy python3-matplotlib`).
 
 1. While the bus runs, record its `rt_raw` in a second terminal, and stop the recorder with Ctrl-C when the run is

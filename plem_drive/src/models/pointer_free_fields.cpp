@@ -44,6 +44,7 @@ PLEM_SPEC_FIELD_POINTER_FREE(AxisSpec, modes_of_operation);
 PLEM_SPEC_FIELD_POINTER_FREE(AxisSpec, mode_display_timing);
 PLEM_SPEC_FIELD_POINTER_FREE(AxisSpec, error_code_pdo);
 PLEM_SPEC_FIELD_POINTER_FREE(AxisSpec, position_before_enable_index);
+PLEM_SPEC_FIELD_POINTER_FREE(AxisSpec, position_reads_zero_until_loaded);
 PLEM_SPEC_FIELD_POINTER_FREE(fieldbus::ethercat::FaultResetPacing, interval_ms);
 PLEM_SPEC_FIELD_POINTER_FREE(fieldbus::ethercat::FaultResetPacing, max_attempts);
 PLEM_SPEC_FIELD_POINTER_FREE(fieldbus::Cia402TransitionProfile, transitions);

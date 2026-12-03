@@ -31,6 +31,7 @@
 
 #include <plem/fieldbus/ethercat/brake_logic.hpp>
 #include <plem/fieldbus/ethercat/drive_safety.hpp>
+#include <plem/fieldbus/ethercat/pdo_layout_validation.hpp>
 #include <plem/fieldbus/ethercat/utils/servo_conversions.hpp>
 
 #include "drive_host_rules.hpp"
@@ -40,17 +41,11 @@
 namespace plem::drive::detail {
 
 /// Core-owned objects (schema §4.7): a startup SDO on them would be a second
-/// source. Slave-wide: PDO mapping and assignment, which ecrt.h reserves to
-/// the master (it configures the declared ones from pdo_mapping; 0x1C10-0x1C2F
-/// is ecrt.h's assignment range), and the sync-manager parameters, which the
-/// dc_* fields declare (with dc_enable set, the core writes 0x1C32:02 only
-/// for a slave declaring dc_write_cycle_time; it never reads it). Per
-/// axis, at base + od_offset: controlword, mode and the mapped command targets,
-/// which the core writes, and the limit objects and the home offset, which
-/// compete with safety[]; the core does not write those. An address check:
-/// it checks no vendor object's physical effect.
-inline constexpr std::array<std::array<uint16_t, 2>, 4> kCoreOwnedSlaveObjects{
-    {{0x1600, 0x17FF}, {0x1A00, 0x1BFF}, {0x1C10, 0x1C2F}, {0x1C32, 0x1C33}}};
+/// source. Slave-wide: fieldbus is_core_owned_slave_object (the bus's own
+/// Step 0 refuses them too). Per axis, at base + od_offset: controlword, mode
+/// and the mapped command targets, which the core writes, and the limit
+/// objects and the home offset, which compete with safety[]; the core does not
+/// write those. An address check: it checks no vendor object's physical effect.
 inline constexpr std::array<uint16_t, 9> kCoreOwnedAxisObjects{0x6040, 0x6060, 0x6071, 0x607A, 0x60FF,
                                                                0x6072, 0x607C, 0x607D, 0x6080};
 
@@ -313,12 +308,8 @@ template <size_t N>
         // A scanned slave (sync_count 0) declares no sync manager to check:
         // the core writes nothing, so the drive runs on its own SM watchdog
         // setting, which this check cannot see.
-        bool output_watchdog = slave.pdo_mapping.sync_count == 0;
-        for (size_t m = 0; m < slave.pdo_mapping.sync_count; ++m) {
-            const auto& sync = slave.pdo_mapping.syncs[m];
-            output_watchdog = output_watchdog || (sync.output && sync.watchdog);
-        }
-        if (!output_watchdog) {
+        if (slave.pdo_mapping.sync_count != 0 &&
+            !fieldbus::ethercat::declares_output_watchdog(slave.pdo_mapping.syncs, slave.pdo_mapping.sync_count)) {
             return core::Result<void>::error(
                 where +
                 ".pdo_mapping declares no output sync manager with the watchdog enabled — losing the master "
@@ -360,14 +351,12 @@ template <size_t N>
             if (core::Result<void> e = check_sdo_entry(item, sdo); !e) {
                 return e;
             }
-            for (const auto& [first, last] : kCoreOwnedSlaveObjects) {
-                if (sdo.index >= first && sdo.index <= last) {
-                    return core::Result<void>::error(
-                        item +
-                        " is a PDO assignment/mapping or sync-manager object — core-owned: ecrt.h reserves PDO "
-                        "mapping and assignment to the master's own configuration, and the dc_* fields declare the "
-                        "synchronisation");
-                }
+            if (fieldbus::ethercat::is_core_owned_slave_object(sdo.index)) {
+                return core::Result<void>::error(
+                    item +
+                    " is a PDO assignment/mapping or sync-manager object — core-owned: ecrt.h reserves PDO "
+                    "mapping and assignment to the master's own configuration, and the dc_* fields declare the "
+                    "synchronisation");
             }
             for (size_t i = 0; i < N; ++i) {
                 if (spec.axes[i].slave_index != s) {

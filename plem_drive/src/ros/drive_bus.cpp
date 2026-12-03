@@ -12,7 +12,7 @@
 #include <plem/core/monitoring/rt_sample.hpp>
 #include <plem/core/monitoring/stream_traits.hpp>
 #include <plem/core/types/control_mode_flags.hpp>
-#include <plem/fieldbus/ethercat/bus.hpp>
+#include <plem/fieldbus/ethercat/master.hpp>
 
 #include "plem/drive/ros/rt_event.hpp"
 
@@ -25,16 +25,16 @@ static_assert(kEventStream.qos == plem::core::monitoring::QoSPreset::ReliableTra
               "DriveBus builds a reliable transient_local QoS: the rt_events descriptor changed");
 
 // ~/status publishes the host's ProtectiveStopSource bits as they are; DriveStatus names them.
-static_assert(plem_drive_msgs::msg::DriveStatus::PROTECTIVE_STOP_SOURCE_INTERNAL ==
+static_assert(plem_msgs::msg::DriveStatus::PROTECTIVE_STOP_SOURCE_INTERNAL ==
               static_cast<uint8_t>(plem::core::ProtectiveStopSource::INTERNAL));
-static_assert(plem_drive_msgs::msg::DriveStatus::PROTECTIVE_STOP_SOURCE_EXTERNAL ==
+static_assert(plem_msgs::msg::DriveStatus::PROTECTIVE_STOP_SOURCE_EXTERNAL ==
               static_cast<uint8_t>(plem::core::ProtectiveStopSource::EXTERNAL));
 
 std::unique_ptr<IDriveHost> build_drive_host(const plem::drive::DriveModelSpecAny& spec, const std::string& model_file,
                                              unsigned master_index, const plem::drive::DriveHostParams& params) {
     auto built = std::visit(
         [&](const auto& s) {
-            return make_drive_host(s, std::make_shared<plem::fieldbus::ethercat::EtherCATBus>(master_index), params);
+            return make_drive_host(s, std::make_shared<plem::fieldbus::ethercat::Master>(master_index), params);
         },
         spec);
     if (!built) {
@@ -50,17 +50,17 @@ DriveBus::DriveBus(rclcpp::Node& node, std::unique_ptr<IDriveHost> host, bool un
 
     // transient_local: an operator who attaches `ros2 topic echo` after the
     // fact still sees the current level rather than waiting for the next tick.
-    status_pub_ = node_.create_publisher<plem_drive_msgs::msg::DriveStatus>(
+    status_pub_ = node_.create_publisher<plem_msgs::msg::DriveStatus>(
         "~/status", rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local());
     // Events are the timing record (RT monotonic stamps), retained and deep
     // enough that a burst around a protective stop survives a late subscriber.
-    rt_event_pub_ = node_.create_publisher<plem_rt_msgs::msg::RtEvent>(
+    rt_event_pub_ = node_.create_publisher<plem_msgs::msg::RtEvent>(
         "~/rt_events", rclcpp::QoS(rclcpp::KeepLast(kEventStream.depth)).reliable().transient_local());
     // Static facts, once: latched so the bench runner (and an operator) that
     // attaches later still reads them.
-    info_pub_ = node_.create_publisher<plem_drive_msgs::msg::DriveInfo>(
+    info_pub_ = node_.create_publisher<plem_msgs::msg::DriveInfo>(
         "~/info", rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local());
-    plem_drive_msgs::msg::DriveInfo info;
+    plem_msgs::msg::DriveInfo info;
     info.header.stamp = node_.get_clock()->now();
     const auto digests = host_->pdo_mapping_digests();
     info.pdo_mapping_digest.assign(digests.begin(), digests.end());

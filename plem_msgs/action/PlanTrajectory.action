@@ -1,0 +1,16 @@
+plem_msgs/MotionTarget target
+# Plan from these joints (one per planning-group joint, the planner's joint
+# order — same as MotionTarget.joints_rad) instead of the robot's current state.
+# Empty = the current state.
+float64[] start_joints_rad
+---
+trajectory_msgs/JointTrajectory trajectory
+float64 duration
+uint32 waypoint_count
+bool success
+string message
+string failure_reason
+string details
+---
+uint32 current_segment
+uint32 total_segments

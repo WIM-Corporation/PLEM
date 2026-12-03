@@ -15,8 +15,8 @@ using namespace plem::fieldbus::ethercat;
 using namespace plem::core::units;
 
 // Device-level tests on the production constructor and the fake master's
-// slave config (no bus). Registration and initialize() run in
-// test_ethercat_bus_fake_master.cpp.
+// slave config (no bus). Registration and configure() run in
+// test_master_fake_master.cpp.
 
 class DeviceServoTest : public ::testing::Test {
   protected:
@@ -27,7 +27,11 @@ class DeviceServoTest : public ::testing::Test {
         servo_info_.factors = plem::fieldbus::ethercat::make_axis_factors(plem::fieldbus::test::kSyntheticServoSpec);
         servo_info_.flip = false;
         servo_info_.joint_offset = Pulse(1000);
+        servo_info_.max_torque_nm = 200.0;
+        servo_info_.min_torque_nm = -200.0;
         servo_info_.cia402_profile = plem::fieldbus::kNotReadyShutdownCia402Profile;
+        servo_info_.modes_of_operation = OperationMode::CYCLIC_SYNC_TORQUE;
+        servo_info_.slave_position = 0;
         servo_info_.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
         servo_info_.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;
     }
@@ -62,6 +66,6 @@ TEST_F(DeviceServoTest, FaultHandling) {
     EXPECT_FALSE(servo->is_faulted());
 
     // Reset fault should return false when not faulted
-    bool result = servo->reset_fault();
+    bool result = servo->try_request_fault_reset();
     EXPECT_FALSE(result);
 }

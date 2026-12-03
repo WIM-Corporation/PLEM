@@ -5,7 +5,7 @@
 /// @brief scan_pdo_mapping / format_pdo_mapping over the fake master, and the
 /// fake's own scan contract (set_slave_scan: effective mapping, -ENOENT
 /// outside it, config_pdos superseding it). Same gtest target as
-/// test_ethercat_bus_fake_master.cpp, fixture in fake_master_fixture.hpp.
+/// test_master_fake_master.cpp, fixture in fake_master_fixture.hpp.
 
 #include <gtest/gtest.h>
 
@@ -76,7 +76,7 @@ constexpr const char* kSingleAxisCstText =
 
 }  // namespace
 
-TEST_F(EtherCATBusFakeMasterTest, ScanAssemblesTheMasterViewIntoTheDeclaredShape) {
+TEST_F(MasterFakeMasterTest, ScanAssemblesTheMasterViewIntoTheDeclaredShape) {
     FakeEcrt::set_slave_scan(3, 0x2, kSingleAxisCstLayout);
     auto scanned = scan_pdo_mapping(FakeEcrt::master(), 3);
     ASSERT_TRUE(scanned.is_ok()) << scanned.message();
@@ -113,7 +113,7 @@ TEST_F(EtherCATBusFakeMasterTest, ScanAssemblesTheMasterViewIntoTheDeclaredShape
     EXPECT_EQ(count_calls("get_pdo_entry(pos=3,"), 10);
 }
 
-TEST_F(EtherCATBusFakeMasterTest, ScannedLayoutSurvivesAMove) {
+TEST_F(MasterFakeMasterTest, ScannedLayoutSurvivesAMove) {
     FakeEcrt::set_slave_scan(0, 0x1, kSingleAxisCstLayout);
     auto scanned = scan_pdo_mapping(FakeEcrt::master(), 0);
     ASSERT_TRUE(scanned.is_ok()) << scanned.message();
@@ -125,7 +125,7 @@ TEST_F(EtherCATBusFakeMasterTest, ScannedLayoutSurvivesAMove) {
     EXPECT_TRUE(valid.is_ok()) << valid.message();
 }
 
-TEST_F(EtherCATBusFakeMasterTest, ScanOfASlaveWithoutSyncManagersNamesTheIncompleteScan) {
+TEST_F(MasterFakeMasterTest, ScanOfASlaveWithoutSyncManagersNamesTheIncompleteScan) {
     // No knob: the fake's get_slave reports sync_count 0, which means the master
     // has not scanned the slave (or nothing sits at the position); no query is made.
     FakeEcrt::set_slave_identity(4, 0, 0);  // and it reports no identity
@@ -141,7 +141,7 @@ TEST_F(EtherCATBusFakeMasterTest, ScanOfASlaveWithoutSyncManagersNamesTheIncompl
     EXPECT_EQ(count_calls("get_sync_manager"), 0);
 }
 
-TEST_F(EtherCATBusFakeMasterTest, ScanQueryFailureIsNamedBySlaveAndPosition) {
+TEST_F(MasterFakeMasterTest, ScanQueryFailureIsNamedBySlaveAndPosition) {
     FakeEcrt::set_slave_scan(1, 0x1, kSingleAxisCstLayout);
     FakeEcrt::set_slave_scan_query_failure(1);
     auto scanned = scan_pdo_mapping(FakeEcrt::master(), 1);
@@ -149,7 +149,7 @@ TEST_F(EtherCATBusFakeMasterTest, ScanQueryFailureIsNamedBySlaveAndPosition) {
     EXPECT_EQ(scanned.message(), "slave 1: ecrt_master_get_sync_manager(sm 0) failed (-5)");
 }
 
-TEST_F(EtherCATBusFakeMasterTest, FormatPdoLayoutIsTheDriveModelFileMapping) {
+TEST_F(MasterFakeMasterTest, FormatPdoLayoutIsTheDriveModelFileMapping) {
     // Characterization golden: the bytes a bench reads back. Input:
     // kSingleAxisCstLayout (the standard single-axis CST entry set).
     EXPECT_EQ(format_pdo_mapping(kSingleAxisCstLayout), kSingleAxisCstText);
@@ -160,7 +160,7 @@ TEST_F(EtherCATBusFakeMasterTest, FormatPdoLayoutIsTheDriveModelFileMapping) {
     EXPECT_EQ(format_pdo_mapping(scanned.value().view), kSingleAxisCstText);
 }
 
-TEST_F(EtherCATBusFakeMasterTest, ScannedLayoutSummaryLineIsPinnedWithItsDigest) {
+TEST_F(MasterFakeMasterTest, ScannedLayoutSummaryLineIsPinnedWithItsDigest) {
     // Characterization golden of the INFO summary (same input, rev 0x1): the
     // digest is sha256_hex of the format_pdo_mapping text above, `sha256:`
     // prefixed; it is what pairs a bring-up log line with a mapping text.
@@ -175,7 +175,7 @@ TEST_F(EtherCATBusFakeMasterTest, ScannedLayoutSummaryLineIsPinnedWithItsDigest)
               "sha256:63f608fc09430a5f804e8c5506e06212013d43b91bdd252031105b90c28e5d8f");
 }
 
-TEST_F(EtherCATBusFakeMasterTest, ScanRejectionSentenceIsPinned) {
+TEST_F(MasterFakeMasterTest, ScanRejectionSentenceIsPinned) {
     // Characterization golden of the refusal the bus logs for a scanned
     // mapping the validator turns down: slave, axes, the identity the master
     // scanned, the validator's finding, the observed mapping (the format text
@@ -201,7 +201,7 @@ TEST_F(EtherCATBusFakeMasterTest, ScanRejectionSentenceIsPinned) {
 
 // The fake's scan contract (what the bus pins above rely on)
 
-TEST_F(EtherCATBusFakeMasterTest, FakeRegistrationRefusesAnEntryOutsideTheScannedMapping) {
+TEST_F(MasterFakeMasterTest, FakeRegistrationRefusesAnEntryOutsideTheScannedMapping) {
     FakeEcrt::set_slave_scan(0, 0x1, kSingleAxisCstLayout);
     uint32_t offset = 0;
     ec_pdo_entry_reg_t regs[] = {
@@ -216,7 +216,7 @@ TEST_F(EtherCATBusFakeMasterTest, FakeRegistrationRefusesAnEntryOutsideTheScanne
     EXPECT_EQ(ecrt_domain_reg_pdo_entry_list(nullptr, other), 0);
 }
 
-TEST_F(EtherCATBusFakeMasterTest, FakeConfigPdosSupersedesTheScannedMapping) {
+TEST_F(MasterFakeMasterTest, FakeConfigPdosSupersedesTheScannedMapping) {
     FakeEcrt::set_slave_scan(0, 0x1, kSingleAxisCstLayout);
     // Configure a mapping that adds 0x603f and drops 0x60ff, as apply_pdo_mapping would.
     const ec_pdo_entry_info_t tx[] = {{0x6041, 0, 16}, {0x603f, 0, 16}};
@@ -233,9 +233,9 @@ TEST_F(EtherCATBusFakeMasterTest, FakeConfigPdosSupersedesTheScannedMapping) {
     EXPECT_EQ(ecrt_domain_reg_pdo_entry_list(nullptr, no_longer_mapped), -ENOENT);
 }
 
-TEST_F(EtherCATBusFakeMasterTest, DigestRefusalSentencesArePinned) {
+TEST_F(MasterFakeMasterTest, DigestRefusalSentencesArePinned) {
     // Characterization goldens of the two Step 3.5 digest refusals the bus
-    // logs verbatim after "[EtherCATBus] ": the mismatch names both digests,
+    // logs verbatim after "[Master] ": the mismatch names both digests,
     // six causes it cannot tell apart and the remedy; the declared-slave case
     // names why there is nothing to compare.
     EXPECT_EQ(

@@ -19,9 +19,8 @@ import rclpy
 from control_msgs.action import FollowJointTrajectory
 from controller_manager_msgs.msg import ControllerState
 from controller_manager_msgs.srv import ListControllers, SwitchController
-from plem_drive_msgs.msg import DriveStatus
-from plem_rt_msgs.msg import RtEvent
-from plem_rt_msgs.srv import SetControlCommand
+from plem_msgs.msg import DriveStatus, RtEvent
+from plem_msgs.srv import SetControlCommand
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy

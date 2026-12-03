@@ -23,7 +23,7 @@ namespace plem::fieldbus::ethercat {
  *   image after activation (AL 0x001E); nothing before activation reports
  *   that.
  * - Scanned: the bus reads the slave's current mapping from the master at
- *   initialize (before any device is created), assembles it into this same
+ *   configure() (before any device is created), assembles it into this same
  *   shape and writes nothing. The drive's own image is taken as it is.
  * Both are checked by one validator (validate_pdo_mapping) against every axis
  * of the slave, before activation; a mapping that lacks a required role is
@@ -79,12 +79,12 @@ struct SyncManagerAssignment {
 
 /// @brief A slave's complete sync-manager / PDO configuration
 ///
-/// Declared by the caller (ServoInfo::pdo_mapping) and applied by EtherCATBus once per slave, not
+/// Declared by the caller (ServoInfo::pdo_mapping) and applied by Master once per slave, not
 /// once per axis. A multi-axis slave has several DeviceServo instances sharing
 /// one ec_slave_config_t, so applying it per device would have each one
 /// overwrite the last. Every axis of a slave must therefore point at the same
 /// layout object; a slave whose axes disagree is rejected fail-fast at
-/// initialize() (never silently skipped).
+/// configure() (never silently skipped).
 struct SlavePdoMapping {
     const SyncManagerAssignment* syncs;
     uint8_t sync_count;

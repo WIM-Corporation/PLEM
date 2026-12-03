@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>plem_robot_interface</name>
+  <version>0.12.1</version>
+  <description>Header-only C++ contract of a PLEM robot (IRobot, IModeControl, RobotMode, the F/T relay and the soft-stop channel), with test doubles for tests.</description>
+  <maintainer email="william@wimcorp.co.kr">WIM Inc.</maintainer>
+  <license>Apache-2.0</license>
+  <url type="repository">https://github.com/WIM-Corporation/PLEM</url>
+  <url type="bugtracker">https://github.com/WIM-Corporation/PLEM/issues</url>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>plem_core</depend>
+
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

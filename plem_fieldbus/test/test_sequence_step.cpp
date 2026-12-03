@@ -20,7 +20,7 @@ using plem::fieldbus::ethercat::SequenceStepState;
 
 namespace {
 
-// Production limits (controller.hpp kFaultReset* / stall threshold derived
+// Production limits (drive_loop.hpp kFaultReset* / stall threshold derived
 // from the 2 s window at 1 kHz); the table uses small stand-ins on purpose:
 // the decision is limit-agnostic and small numbers keep edges readable.
 constexpr uint32_t kStallThr = 5;

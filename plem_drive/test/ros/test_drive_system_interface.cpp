@@ -357,7 +357,7 @@ TEST_F(FileBuiltInterfaceTest, BenchModeIgnoresTheRecordWarnsAndReachesTheBus) {
     EXPECT_TRUE(logged("WARN BENCH MODE — motion on an unapproved model (hardware parameter unapproved=true")) << all();
     EXPECT_FALSE(logged("cannot honor it")) << all();
     EXPECT_TRUE(logged("ERROR Drive model '" + file +
-                       "' could not be built: [DriveHost synthetic_3slave_cst] bus initialize failed: Failed to "
+                       "' could not be built: [DriveHost synthetic_3slave_cst] bus configure failed: Failed to "
                        "request EtherCAT master "
                        "4000000000"))
         << all();

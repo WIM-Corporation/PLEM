@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -34,6 +35,11 @@ struct AxisPdoRequirements {
     /// A mode without a command path is rejected.
     OperationMode mode = OperationMode::CYCLIC_SYNC_TORQUE;
 
+    /// The drive has no 0x6060/0x6061 (ModeDisplayTiming::ABSENT): neither
+    /// Modes-of-operation role is required of the layout. Every other role,
+    /// including the declared mode's target, stays required.
+    bool mode_objects_absent = false;
+
     /// ErrorCode role: index 0 = undeclared. When declared, the layout must
     /// map the resolved index at exactly this subindex and bit_length.
     PdoEntryMapping error_code_pdo{0, 0, 0};
@@ -47,7 +53,7 @@ struct AxisPdoRequirements {
  * as validate_cia402_profile.
  *
  * Pure and ecrt-free; non-RT, called by a caller's assembly step
- * (structure only) and by the bus's initialize() Step 0 (full call), see
+ * (structure only) and by the bus's configure() Step 0 (full call), see
  * Boundaries below. Checks:
  * - structure: count>0 with a null list; sm_index range and uniqueness; PDO
  *   index 0, duplicated, or outside its sync manager's mapping range (RxPDO
@@ -55,7 +61,9 @@ struct AxisPdoRequirements {
  *   entry-less PDOs (the master reads `n_entries == 0` as "use the slave's
  *   default mapping"; a declaration must list what it writes, and a scan
  *   that shows none holds nothing the core could register); zero-width
- *   entries (gaps included);
+ *   entries (gaps included); the CiA 402 digital outputs (0x60FE of any
+ *   channel, is_cia402_digital_outputs) in an output sync manager — the
+ *   frame carries every output entry each cycle;
  * - per axis: every role the mode requires is mapped; every mapped role
  *   (optional ones too: a mapped target is written) has the subindex, the
  *   fixed read/write width and the direction the core uses, is mapped once,
@@ -74,7 +82,7 @@ struct AxisPdoRequirements {
  * Boundaries: an empty `axes` runs the structural checks only and may be
  * accepted (acceptance is not motion admission); that is how an assembly
  * layer checks each slave's materialized
- * graph before any bus contact; the bus's initialize()
+ * graph before any bus contact; the bus's configure()
  * Step 0 then runs the full call with the slave's axes for a declared
  * layout; a scanned slave's layout (pdo_scan.hpp) arrives here at Step 3
  * with the same axes. A layout with sync_count 0 and a non-empty `axes` is
@@ -85,5 +93,23 @@ struct AxisPdoRequirements {
  */
 [[nodiscard]] core::Result<void> validate_pdo_mapping(const SlavePdoMapping& layout,
                                                       std::span<const AxisPdoRequirements> axes);
+
+/**
+ * @brief Whether a declared layout enables the watchdog on an output sync
+ * manager: losing the master must stop the drive, and once the master is gone
+ * only the drive's SM watchdog can. `syncs` is indexable up to `sync_count`
+ * (a SlavePdoMapping's pointer or a value mirror's array); whether a layout
+ * with no sync manager is a scanned one is the caller's call, and each caller
+ * words its own refusal.
+ */
+template <typename Syncs>
+[[nodiscard]] constexpr bool declares_output_watchdog(const Syncs& syncs, size_t sync_count) noexcept {
+    for (size_t m = 0; m < sync_count; ++m) {
+        if (syncs[m].output && syncs[m].watchdog) {
+            return true;
+        }
+    }
+    return false;
+}
 
 }  // namespace plem::fieldbus::ethercat

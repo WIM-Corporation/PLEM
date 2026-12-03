@@ -499,7 +499,7 @@ TEST_F(BrakeCycleStepTest, AZeroReadinessIsFailClosedInTheShell) {
 
 TEST_F(BrakeCycleStepTest, ModeTripPendingSuppressesAQueuedRecoveryReleaseWithoutARefusal) {
     // Both samples already stopped (the edge was consumed long ago) with the
-    // committed recovery lane open: a mode trip on the cycle inputs still
+    // committed recovery lane open: a stop trigger (e.g. a mode trip) on the cycle inputs still
     // fires the forced-engage/stop pair in the control slot, before the
     // exchange. A release queued in the same cycle finds that forced engage
     // pending in the same-cycle state the request leg reads, so it is
@@ -511,7 +511,7 @@ TEST_F(BrakeCycleStepTest, ModeTripPendingSuppressesAQueuedRecoveryReleaseWithou
     masks_.release.value = kAll;
     const BrakeLogicState state{true, false};
 
-    const auto next = step({.motion_possible = TriState::YES, .mode_trip = true}, state);
+    const auto next = step({.motion_possible = TriState::YES, .stop_trigger = true}, state);
 
     const std::vector<std::string> expected = {"protective_stop.sample#1",
                                                "apply:START_FORCED_ENGAGE(" + std::to_string(kAll) + ")",

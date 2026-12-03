@@ -1,0 +1,15 @@
+# Lane handover (/{robot_id}/plem/request_lane): which controller drives the arm inside TRAJECTORY.
+# STREAM = the arm stream controller (jog), PLANNED = the joint trajectory controller.
+# The server answers only after the handover: the current lane's commands are blocked, the arm is
+# confirmed at rest on fresh measurements, the controllers are switched and read back. PLANNED, when the joint
+# trajectory controller is already the only active motion controller, succeeds at once with no switch. STREAM is
+# always switched, so requesting it while it is active re-arms it (deactivate, then activate). Refused outside
+# TRAJECTORY. 0 is not a lane, so an unset request is refused.
+uint8 STREAM=1
+uint8 PLANNED=2
+uint8 lane 0
+---
+# The refusal while a SetMode or another handover holds the server — retry shortly; every other refusal is final.
+string MESSAGE_IN_PROGRESS="a mode transition or lane handover is already in progress"
+bool success
+string message  # why the handover failed and what it left active; empty detail on success

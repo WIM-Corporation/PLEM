@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+
 #include "plem/fieldbus/test/single_axis_cst_layout.hpp"
 
 #include <limits>
@@ -16,17 +18,56 @@ using namespace plem::core::units;
 
 // Struct validation tests
 
-// A ServoInfo that declares no mode is a torque axis.
-TEST(ServoInfoValidationTest, DefaultsToCyclicSyncTorque) {
-    EXPECT_EQ(ServoInfo{}.modes_of_operation, plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE);
+// The torque clamp, the mode and the slave position have no default: each
+// starts at an absence sentinel that is_valid() refuses, so a ServoInfo built
+// by hand cannot reach the bus with a clamp, a mode or a position nobody chose.
+TEST(ServoInfoValidationTest, TorqueClampModeAndSlavePositionDefaultToRefusedSentinels) {
+    const ServoInfo blank{};
+    EXPECT_TRUE(std::isnan(blank.max_torque_nm));
+    EXPECT_TRUE(std::isnan(blank.min_torque_nm));
+    EXPECT_EQ(blank.modes_of_operation, plem::fieldbus::OperationMode::NO_MODE);
+    EXPECT_EQ(blank.slave_position, -1);
+
+    ServoSpec spec{100.0, 0.12, 65536, 50.0};
+    ServoInfo valid{plem::fieldbus::test::kSyntheticVendorId,
+                    plem::fieldbus::test::kSyntheticProductCode,
+                    make_axis_factors(spec),
+                    false,
+                    Pulse(0),
+                    200.0,
+                    -200.0};
+    valid.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    valid.slave_position = 0;
+    valid.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
+    ASSERT_TRUE(valid.is_valid()) << valid.dump();
+
+    auto no_max = valid;
+    no_max.max_torque_nm = blank.max_torque_nm;
+    EXPECT_FALSE(no_max.is_valid());
+    auto no_min = valid;
+    no_min.min_torque_nm = blank.min_torque_nm;
+    EXPECT_FALSE(no_min.is_valid());
+    auto no_mode = valid;
+    no_mode.modes_of_operation = blank.modes_of_operation;
+    EXPECT_FALSE(no_mode.is_valid());
+    auto no_position = valid;
+    no_position.slave_position = blank.slave_position;
+    EXPECT_FALSE(no_position.is_valid()) << "-1 is undeclared, never derived from the servo's index";
 }
 
 // A null pdo_mapping is the scanned policy (the bus reads the slave's mapping
 // from the master at initialize), not an absence; it is a valid ServoInfo.
 TEST(ServoInfoValidationTest, NullPdoLayoutIsValidAsScanned) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), false, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
     EXPECT_TRUE(info.is_valid()) << "pdo_mapping defaults to null = scanned";
     EXPECT_NE(info.dump().find("pdo_mapping=scanned"), std::string::npos) << info.dump();
@@ -37,8 +78,15 @@ TEST(ServoInfoValidationTest, NullPdoLayoutIsValidAsScanned) {
 
 TEST(ServoInfoValidationTest, ValidInfo) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), false, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;  // mandatory
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
     EXPECT_TRUE(info.is_valid());
@@ -48,16 +96,25 @@ TEST(ServoInfoValidationTest, ValidInfo) {
 // narrowed on the way to the master and configure slave (value mod 65536).
 TEST(ServoInfoValidationTest, RejectsASlavePositionTheMasterCannotAddress) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), false, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
     info.slave_position = 65535;
     EXPECT_TRUE(info.is_valid());
     info.slave_position = 65536;
     EXPECT_FALSE(info.is_valid());
-    info.slave_position = -1;  // auto
+    info.slave_position = 0;
     EXPECT_TRUE(info.is_valid());
+    info.slave_position = -1;  // undeclared
+    EXPECT_FALSE(info.is_valid());
     info.slave_position = -2;
     EXPECT_FALSE(info.is_valid());
 }
@@ -66,22 +123,38 @@ TEST(ServoInfoValidationTest, RejectsASlavePositionTheMasterCannotAddress) {
 // 0x6061 reporting timing must not reach the bus (no default exists).
 TEST(ServoInfoValidationTest, UndeclaredModeDisplayTimingIsInvalid) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), false, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;  // mandatory
     EXPECT_FALSE(info.is_valid()) << "UNDECLARED is the absence sentinel";
-    info.mode_display_timing = static_cast<plem::fieldbus::ModeDisplayTiming>(3);
+    info.mode_display_timing = static_cast<plem::fieldbus::ModeDisplayTiming>(4);
     EXPECT_FALSE(info.is_valid()) << "unknown numbers are refused like the sentinel";
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::POST_ENABLE;
     EXPECT_TRUE(info.is_valid());
+    info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::ABSENT;
+    EXPECT_TRUE(info.is_valid()) << "ABSENT is a declaration: the drive has no 0x6060/0x6061";
 }
 
 // An endless axis counts from the drive's own word: an offset would be a
 // second origin the int64 count never applies.
 TEST(ServoInfoValidationTest, AnEndlessAxisCarriesNoJointOffset) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), true, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   true,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
     info.position_endless = true;
     EXPECT_TRUE(info.is_valid());
@@ -92,26 +165,66 @@ TEST(ServoInfoValidationTest, AnEndlessAxisCarriesNoJointOffset) {
     EXPECT_TRUE(info.is_valid()) << "a bounded axis keeps its offset";
 }
 
+// A drive that keeps 0x6064 at 0 until its first enable (the position-before-enable
+// object) never reports the nonzero word a drive reading 0 until loaded waits for:
+// its release would never be admitted.
+TEST(ServoInfoValidationTest, APositionThatReadsZeroUntilLoadedExcludesAPositionBeforeEnable) {
+    ServoSpec spec{100.0, 0.12, 65536, 50.0};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
+    info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
+    info.position_reads_zero_until_loaded = true;
+    EXPECT_TRUE(info.is_valid());
+    EXPECT_NE(info.dump().find("position_reads_zero_until_loaded=true"), std::string::npos) << info.dump();
+    info.position_before_enable_index = 0x2300;
+    EXPECT_FALSE(info.is_valid());
+    info.position_reads_zero_until_loaded = false;
+    EXPECT_TRUE(info.is_valid()) << "the object alone is a valid declaration";
+}
+
 TEST(ServoInfoValidationTest, InvalidVendorId) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{0, plem::fieldbus::test::kSyntheticProductCode, make_axis_factors(spec), false,
-                   Pulse(0)};  // vendor_id = 0
+    ServoInfo info{0,     plem::fieldbus::test::kSyntheticProductCode, make_axis_factors(spec), false, Pulse(0), 200.0,
+                   -200.0};  // vendor_id = 0
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
     EXPECT_FALSE(info.is_valid());
 }
 
 TEST(ServoInfoValidationTest, InvalidProductCode) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, 0, make_axis_factors(spec), false,
-                   Pulse(0)};  // product_code = 0
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   0,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};  // product_code = 0
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
     EXPECT_FALSE(info.is_valid());
 }
 
 TEST(ServoInfoValidationTest, InvalidSpec) {
     ServoSpec spec{0.0, 0.12, 65536, 50.0};  // invalid spec
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), false, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;  // mandatory
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
     EXPECT_FALSE(info.is_valid());
@@ -119,8 +232,15 @@ TEST(ServoInfoValidationTest, InvalidSpec) {
 
 TEST(ServoInfoValidationTest, InvalidTorqueLimits) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), false, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;  // mandatory
     info.max_torque_nm = 100.0;
     info.min_torque_nm = 200.0;  // min > max
@@ -128,12 +248,19 @@ TEST(ServoInfoValidationTest, InvalidTorqueLimits) {
     EXPECT_FALSE(info.is_valid());
 }
 
-// An infinite torque limit is ordered (min < max) yet defeats the set_command
+// An infinite torque limit is ordered (min < max) yet defeats the set_target_torque
 // clamp, so a non-finite bound must be rejected at validation.
 TEST(ServoInfoValidationTest, RejectsNonFiniteTorqueLimit) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), false, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;  // mandatory
     info.max_torque_nm = std::numeric_limits<double>::infinity();    // no effective torque cap
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
@@ -144,8 +271,15 @@ TEST(ServoInfoValidationTest, RejectsNonFiniteTorqueLimit) {
 // leaves out 0 would turn it into a nonzero torque.
 TEST(ServoInfoValidationTest, RejectsATorqueBandThatLeavesOutZero) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), false, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;  // mandatory
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
     info.min_torque_nm = 10.0;
@@ -165,8 +299,15 @@ TEST(ServoInfoValidationTest, RejectsATorqueBandThatLeavesOutZero) {
 // every other value at the bus boundary (direct ServoInfo injection included).
 TEST(ServoInfoValidationTest, AcceptsTheThreeCyclicSyncModesOnly) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), false, Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     info.pdo_mapping = &plem::fieldbus::test::kSingleAxisCstLayout;  // mandatory
     info.mode_display_timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE;
     ASSERT_TRUE(info.is_valid()) << "the default declaration is CST";
@@ -184,8 +325,15 @@ TEST(ServoInfoValidationTest, AcceptsTheThreeCyclicSyncModesOnly) {
 
 TEST(ServoInfoValidationTest, DumpFormat) {
     ServoSpec spec{100.0, 0.12, 65536, 50.0};
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode,
-                   make_axis_factors(spec), true, Pulse(-100)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   make_axis_factors(spec),
+                   true,
+                   Pulse(-100),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     std::string dump = info.dump();
     EXPECT_TRUE(dump.find("ServoInfo") != std::string::npos);
     EXPECT_TRUE(dump.find("vendor_id=0xc0ffee") != std::string::npos);
@@ -216,8 +364,15 @@ TEST(AxisChannelsValidationTest, DefaultConstructedIsUndeclaredAndRefused) {
     // No default unit exists: a channel map nobody composed is refused, channel by channel.
     const AxisFactors none{};
     EXPECT_NE(validate_axis_factors(none).message().find("torque channel unit is UNDECLARED"), std::string::npos);
-    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId, plem::fieldbus::test::kSyntheticProductCode, none, false,
-                   Pulse(0)};
+    ServoInfo info{plem::fieldbus::test::kSyntheticVendorId,
+                   plem::fieldbus::test::kSyntheticProductCode,
+                   none,
+                   false,
+                   Pulse(0),
+                   200.0,
+                   -200.0};
+    info.modes_of_operation = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
+    info.slave_position = 0;
     EXPECT_FALSE(info.is_valid());
 }
 

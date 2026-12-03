@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-#include <plem_rt_msgs/msg/rt_event.hpp>
+#include <plem_msgs/msg/rt_event.hpp>
 #include <rclcpp/time.hpp>
 
 #include <plem/core/monitoring/event.hpp>
@@ -14,7 +14,7 @@ namespace plem::drive::ros {
 
 namespace rt_event_pin {
 
-using Msg = plem_rt_msgs::msg::RtEvent;
+using Msg = plem_msgs::msg::RtEvent;
 using plem::core::monitoring::EventType;
 using plem::core::monitoring::LimitStopReason;
 
@@ -120,8 +120,8 @@ static_assert(plem::core::monitoring::kJointIdNotApplicable == Msg::JOINT_ID_NOT
 /// Event → RtEvent, verbatim field carry. Lives here, not with a higher-layer host's
 /// publisher binding, because the drive bus publishes the same events
 /// and cannot depend on a higher-layer host's node package (that package depends on this one).
-inline plem_rt_msgs::msg::RtEvent to_rt_event(const plem::core::monitoring::Event& event, const rclcpp::Time& stamp) {
-    plem_rt_msgs::msg::RtEvent msg;
+inline plem_msgs::msg::RtEvent to_rt_event(const plem::core::monitoring::Event& event, const rclcpp::Time& stamp) {
+    plem_msgs::msg::RtEvent msg;
 
     // Header
     msg.header.stamp = stamp;

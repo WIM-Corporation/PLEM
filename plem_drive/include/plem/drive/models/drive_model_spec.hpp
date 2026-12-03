@@ -132,7 +132,7 @@ struct DriveModelSpec {
     /// Per slave, in slaves[] order: what the approved record claims each
     /// slave is (filled only by the file loader from a record it accepted).
     /// DriveHost::create hands the declared ones to the bus, which refuses to
-    /// initialize on a mismatch. Not part of the config digest.
+    /// configure() on a mismatch. Not part of the config digest.
     std::array<fieldbus::ethercat::SlaveIdentity, N> expected_identity{};
     constexpr bool operator==(const DriveModelSpec&) const = default;
 };

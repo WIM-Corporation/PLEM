@@ -6,8 +6,8 @@ torque, position or velocity (`cst`, `csp`, `csv`); `plem.drive` moves the axes 
 A6B drives in `csp`, and a copy of that file in `csv`; both were benched and approved. A `cst` copy had short runs
 without the bench. [`docs/hardware-evidence.md`](../docs/hardware-evidence.md) lists what has and has not run.
 
-The RT event and raw cycle messages and the control command service it uses are in [`plem_rt_msgs`](../plem_rt_msgs/);
-its own status and facts messages are in [`plem_drive_msgs`](../plem_drive_msgs/).
+The messages and the service it uses (RT events, raw cycle batches, the control command, and its own status and facts)
+are in [`plem_msgs`](../plem_msgs/).
 
 ## What it provides
 
@@ -60,7 +60,7 @@ plem_drive)` links both.
 | `drive_model_file.hpp` | `load_drive_model_file(path)` — reads and checks a drive model file of 1 to 8 axes and returns the model, or an error naming the file and the line or key |
 | `models/` | The loaded model types |
 | `drive_host.hpp` | `DriveHost<N>` — runs N drives on one EtherCAT bus: start and stop, enable and disable, fault reset, and `write()`, the command path into the RT loop |
-| `bus_setup.hpp`, `models/validation.hpp` | For a program that runs its own EtherCAT bus from the same spec types: check the slave and axis values, build the PDO mappings and one `ServoInfo` per axis, set up the bus before `initialize()` |
+| `bus_setup.hpp`, `models/validation.hpp` | For a program that runs its own EtherCAT bus from the same spec types: check the slave and axis values, build the PDO mappings and one `ServoInfo` per axis, and fill the `fieldbus::ethercat::Master::Setup` that `configure()` takes |
 
 `plem_drive::plem_drive_ros`'s headers, in `plem/drive/ros/`: `control_command_service.hpp`, `rt_event.hpp` and
 `rt_raw_batcher.hpp`. Headers under `src/` are the package's own and are not installed.
@@ -73,7 +73,7 @@ The hardware interface is the caller in this package (`build_drive_host` in [`sr
 1. `load_drive_model_file(path)` returns a `core::Result<DriveModelSpecAny>`. Check `is_ok()` (the reason is
    `message()`); `value()` is a `std::variant` with one `models::DriveModelSpec<N>` per axis count.
 2. `std::visit` the variant and call `DriveHost<N>::create(spec, bus, params)`. The host never creates its bus: pass
-   `std::make_shared<plem::fieldbus::ethercat::EtherCATBus>(master_index)`. It returns a
+   `std::make_shared<plem::fieldbus::ethercat::Master>(master_index)`. It returns a
    `core::Result<std::unique_ptr<DriveHost<N>>>`: check it the same way.
 3. `start()` runs the RT loop (a `Result`). `enable()` enables motion (a `Result`; refused for an unapproved model unless
    `DriveHostParams::bench_unapproved` is set). The order of `enable()` and the first `write()` depends on the bus:
@@ -91,7 +91,7 @@ The hardware interface is the caller in this package (`build_drive_host` in [`sr
 
 ## Dependencies
 
-`plem_core`, `plem_fieldbus`, `plem_drive_msgs`, `plem_rt_msgs`, `libyaml_vendor`, nlohmann-json, fmt, ros2_control
+`plem_core`, `plem_fieldbus`, `plem_msgs`, `libyaml_vendor`, nlohmann-json, fmt, ros2_control
 (`hardware_interface`, `controller_interface`, `controller_manager` and the controllers `plem drive run` starts),
 `rclcpp`, `rclpy` and the message packages in `package.xml`, resolved by `rosdep`.
 

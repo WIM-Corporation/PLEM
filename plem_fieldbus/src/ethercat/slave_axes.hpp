@@ -18,10 +18,10 @@
 
 namespace plem::fieldbus::ethercat {
 
-/// Bus position of the slave hosting servo `i` (ServoInfo::slave_position, or
-/// the servo's own index when the model derives it: one axis per slave).
+/// Bus position of the slave hosting servo `i` (ServoInfo::slave_position,
+/// declared: Step 0 refuses the -1 sentinel).
 PLEM_FIELDBUS_INTERNAL inline int32_t slave_of(const std::vector<ServoInfo>& infos, size_t i) noexcept {
-    return infos[i].slave_position >= 0 ? infos[i].slave_position : static_cast<int32_t>(i);
+    return infos[i].slave_position;
 }
 
 /// Index of the first servo in the list hosted by servo `i`'s slave (`i`
@@ -53,8 +53,10 @@ PLEM_FIELDBUS_INTERNAL inline SlaveAxes axes_of_slave(const std::vector<ServoInf
             continue;
         }
         const ServoInfo& axis = infos[j];
-        group.axes.push_back(AxisPdoRequirements{
-            .od_offset = axis.od_offset, .mode = axis.modes_of_operation, .error_code_pdo = axis.error_code_pdo});
+        group.axes.push_back(AxisPdoRequirements{.od_offset = axis.od_offset,
+                                                 .mode = axis.modes_of_operation,
+                                                 .mode_objects_absent = !mode_objects_present(axis.mode_display_timing),
+                                                 .error_code_pdo = axis.error_code_pdo});
         group.members += (group.members.empty() ? "" : ",") + std::to_string(j);
     }
     return group;

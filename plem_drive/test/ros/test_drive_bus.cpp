@@ -27,11 +27,11 @@
 #include <unistd.h>
 
 #include <rcutils/logging.h>
-#include <plem_drive_msgs/msg/drive_info.hpp>
-#include <plem_drive_msgs/msg/drive_status.hpp>
-#include <plem_rt_msgs/msg/rt_event.hpp>
-#include <plem_rt_msgs/msg/rt_raw_batch.hpp>
-#include <plem_rt_msgs/srv/set_control_command.hpp>
+#include <plem_msgs/msg/drive_info.hpp>
+#include <plem_msgs/msg/drive_status.hpp>
+#include <plem_msgs/msg/rt_event.hpp>
+#include <plem_msgs/msg/rt_raw_batch.hpp>
+#include <plem_msgs/srv/set_control_command.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <plem/core/monitoring/event.hpp>
@@ -46,7 +46,7 @@ namespace {
 
 using namespace std::chrono_literals;
 using plem::core::Result;
-using SetControlCommand = plem_rt_msgs::srv::SetControlCommand;
+using SetControlCommand = plem_msgs::srv::SetControlCommand;
 using test::MockDriveHost;
 
 /// A bus over a mock host, on its own node.
@@ -79,12 +79,12 @@ class DriveBusTest : public ::testing::Test {
         bus_ = std::make_unique<BusOnNode>(std::move(owned), false);
 
         probe_ = std::make_shared<rclcpp::Node>("drive_bus_probe");
-        status_sub_ = probe_->create_subscription<plem_drive_msgs::msg::DriveStatus>(
+        status_sub_ = probe_->create_subscription<plem_msgs::msg::DriveStatus>(
             "/plem_drive/status", rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local(),
-            [this](plem_drive_msgs::msg::DriveStatus::SharedPtr msg) { status_ = *msg; });
-        event_sub_ = probe_->create_subscription<plem_rt_msgs::msg::RtEvent>(
+            [this](plem_msgs::msg::DriveStatus::SharedPtr msg) { status_ = *msg; });
+        event_sub_ = probe_->create_subscription<plem_msgs::msg::RtEvent>(
             "/plem_drive/rt_events", rclcpp::QoS(rclcpp::KeepLast(50)).reliable().transient_local(),
-            [this](const plem_rt_msgs::msg::RtEvent& msg) { events_.push_back(msg); });
+            [this](const plem_msgs::msg::RtEvent& msg) { events_.push_back(msg); });
 
         executor_->add_node(probe_);
         executor_->add_node(bus_->node);
@@ -120,12 +120,12 @@ class DriveBusTest : public ::testing::Test {
     MockDriveHost* host_ = nullptr;
     std::unique_ptr<BusOnNode> bus_;
     std::shared_ptr<rclcpp::Node> probe_;
-    rclcpp::Subscription<plem_drive_msgs::msg::DriveStatus>::SharedPtr status_sub_;
-    rclcpp::Subscription<plem_rt_msgs::msg::RtEvent>::SharedPtr event_sub_;
-    rclcpp::Subscription<plem_drive_msgs::msg::DriveInfo>::SharedPtr info_sub_;
+    rclcpp::Subscription<plem_msgs::msg::DriveStatus>::SharedPtr status_sub_;
+    rclcpp::Subscription<plem_msgs::msg::RtEvent>::SharedPtr event_sub_;
+    rclcpp::Subscription<plem_msgs::msg::DriveInfo>::SharedPtr info_sub_;
     std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
-    std::optional<plem_drive_msgs::msg::DriveStatus> status_;
-    std::vector<plem_rt_msgs::msg::RtEvent> events_;
+    std::optional<plem_msgs::msg::DriveStatus> status_;
+    std::vector<plem_msgs::msg::RtEvent> events_;
 };
 
 /// The control service is the drive node's own `~/control_command`: one node
@@ -150,10 +150,10 @@ TEST_F(DriveBusTest, TheControlServiceIsTheDriveNodesOwn) {
 // the bus built (the bench runner does) still receives them.
 
 TEST_F(DriveBusTest, InfoIsLatchedWithTheHostsDigestsInFileSlaveOrder) {
-    std::vector<plem_drive_msgs::msg::DriveInfo> infos;
-    info_sub_ = probe_->create_subscription<plem_drive_msgs::msg::DriveInfo>(
+    std::vector<plem_msgs::msg::DriveInfo> infos;
+    info_sub_ = probe_->create_subscription<plem_msgs::msg::DriveInfo>(
         "/plem_drive/info", rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local(),
-        [&infos](plem_drive_msgs::msg::DriveInfo::SharedPtr msg) { infos.push_back(*msg); });
+        [&infos](plem_msgs::msg::DriveInfo::SharedPtr msg) { infos.push_back(*msg); });
     ASSERT_TRUE(pump([&] { return !infos.empty(); }));
     EXPECT_EQ(infos.front().pdo_mapping_digest, host_->digests);
     EXPECT_EQ(infos.front().modes_of_operation, host_->modes)
@@ -262,7 +262,7 @@ TEST(DriveModelFile, AFileModelIsBuiltThroughTheHost) {
     std::filesystem::remove(path);
     EXPECT_EQ(refusal.rfind("Drive model '" + path + "' could not be built: ", 0), 0u) << refusal;
     // The cause itself, not an error number: the operator fixes the file from it.
-    EXPECT_NE(refusal.find("bus initialize failed: Axes 0 and 1 share slave 0 AND channel offset 0x0000"),
+    EXPECT_NE(refusal.find("bus configure failed: Axes 0 and 1 share slave 0 AND channel offset 0x0000"),
               std::string::npos)
         << refusal;
 }
@@ -486,9 +486,9 @@ class DriveBusRtRawTest : public DriveBusTest {
   protected:
     void SetUp() override {
         DriveBusTest::SetUp();
-        rt_raw_sub_ = probe_->create_subscription<plem_rt_msgs::msg::RtRawBatch>(
+        rt_raw_sub_ = probe_->create_subscription<plem_msgs::msg::RtRawBatch>(
             "/rt_raw", rclcpp::QoS(rclcpp::KeepLast(64)).best_effort(),
-            [this](const plem_rt_msgs::msg::RtRawBatch& msg) { batches_.push_back(msg); });
+            [this](const plem_msgs::msg::RtRawBatch& msg) { batches_.push_back(msg); });
         ASSERT_TRUE(pump([this] { return rt_raw_sub_->get_publisher_count() > 0; }));
     }
     void TearDown() override {
@@ -503,8 +503,8 @@ class DriveBusRtRawTest : public DriveBusTest {
         return n;
     }
 
-    rclcpp::Subscription<plem_rt_msgs::msg::RtRawBatch>::SharedPtr rt_raw_sub_;
-    std::vector<plem_rt_msgs::msg::RtRawBatch> batches_;
+    rclcpp::Subscription<plem_msgs::msg::RtRawBatch>::SharedPtr rt_raw_sub_;
+    std::vector<plem_msgs::msg::RtRawBatch> batches_;
 };
 
 TEST_F(DriveBusRtRawTest, EverySampleIsBatchedFromStartInTheLoopsOwnPeriod) {

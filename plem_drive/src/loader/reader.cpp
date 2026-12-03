@@ -742,7 +742,8 @@ void read_axis(Mapping m, size_t slave_index, const DriveCopy& drive, const Slav
     axis.mode_display_timing =
         m.pick_or<fieldbus::ModeDisplayTiming>("mode_display_timing", fieldbus::ModeDisplayTiming::PRE_ENABLE,
                                                {{"pre_enable", fieldbus::ModeDisplayTiming::PRE_ENABLE},
-                                                {"post_enable", fieldbus::ModeDisplayTiming::POST_ENABLE}});
+                                                {"post_enable", fieldbus::ModeDisplayTiming::POST_ENABLE},
+                                                {"absent", fieldbus::ModeDisplayTiming::ABSENT}});
     axis.factors = read_factors(m.mapping("factors"));
     const YamlNode& flip = per_drive(m, "flip", drive, path);
     axis.flip = boolean(flip, path);

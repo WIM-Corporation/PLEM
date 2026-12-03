@@ -28,13 +28,13 @@
 #include <plem/core/monitoring/event.hpp>
 #include <plem/core/monitoring/monitoring_context.hpp>
 #include <plem/core/types/control_mode_flags.hpp>
-#include <plem/core/types/shared_joint_data.hpp>
+#include <plem/core/types/joint_exchange.hpp>
 
 #include "device_servo_test_access.hpp"
 #include "fake_master_fixture.hpp"
 #include "plem/fieldbus/cia402_profile.hpp"
-#include "plem/fieldbus/ethercat/bus.hpp"
-#include "plem/fieldbus/ethercat/controller.hpp"
+#include "plem/fieldbus/ethercat/drive_loop.hpp"
+#include "plem/fieldbus/ethercat/master.hpp"
 #include "plem/fieldbus/test/cia402_drive_sim.hpp"
 #include "plem/fieldbus/test/ethercat_test_probes.hpp"
 #include "plem/fieldbus/test/fake_ecrt.hpp"
@@ -42,13 +42,13 @@
 
 using plem::core::monitoring::EventType;
 using plem::core::units::Pulse;
-using plem::fieldbus::ethercat::EtherCATBus;
-using plem::fieldbus::ethercat::EtherCATController;
+using plem::fieldbus::ethercat::DriveLoop;
 using plem::fieldbus::ethercat::FaultResetPacing;
 using plem::fieldbus::ethercat::FaultResetPolicy;
+using plem::fieldbus::ethercat::Master;
 using plem::fieldbus::ethercat::ServoInfo;
 using plem::fieldbus::test::DeviceServoTestAccess;
-using plem::fieldbus::test::EtherCATControllerTestProbe;
+using plem::fieldbus::test::DriveLoopTestProbe;
 using plem::fieldbus::test::FakeEcrt;
 
 namespace {
@@ -59,14 +59,16 @@ using plem::fieldbus::test::six_servos;
 
 /// Protected-seam probe: the golden traces call the sequencing entry points
 /// directly, one per fake-master cycle.
-class SequencingProbe : public EtherCATControllerTestProbe<6> {
+class SequencingProbe : public DriveLoopTestProbe<6> {
   public:
-    using EtherCATControllerTestProbe<6>::EtherCATControllerTestProbe;
-    using EtherCATController<6>::execute_state_transitions;
-    using EtherCATController<6>::report_fault_reset_publications;
-    using EtherCATController<6>::set_brake_setup;
-    using EtherCATController<6>::set_fault_reset_policy;
-    using EtherCATController<6>::set_brake_release_sequence;
+    using DriveLoopTestProbe<6>::DriveLoopTestProbe;
+    using DriveLoop<6>::execute_state_transitions;
+    using DriveLoop<6>::report_fault_reset_publications;
+    using DriveLoop<6>::set_brake_setup;
+    using DriveLoop<6>::set_fault_reset_policy;
+    using DriveLoop<6>::set_brake_release_sequence;
+    using DriveLoop<6>::run_command_freshness_cycle;
+    using DriveLoop<6>::run_watchdog_cycle;
 };
 
 using plem::fieldbus::test::pdo_offset;
@@ -151,11 +153,12 @@ class BrakeGoldenTraceTest : public ::testing::Test {
     /// (a drive that accepted its mode); the cold POST_ENABLE bench seeds 0
     /// (a drive that has not reported yet). Statuswords stay per-test;
     /// neither seed says "a drive that answered a controlword".
-    void build(std::vector<ServoInfo> servos, uint8_t display_seed) {
+    void build(std::vector<ServoInfo> servos, uint8_t display_seed,
+               const DriveLoop<6>::Config& config = plem::fieldbus::test::test_drive_loop_config<6>()) {
         FakeEcrt::reset();
-        bus_ = std::make_shared<EtherCATBus>(0);
-        bus_->set_servo_config(std::move(servos));
-        const auto init = bus_->initialize();
+        bus_ = std::make_shared<Master>(0);
+        Master::Setup bus_setup{.cycle_time_ns = 1'000'000, .dc_enable = false, .servos = std::move(servos)};
+        const auto init = bus_->configure(bus_setup);
         ASSERT_TRUE(init.is_ok()) << init.message();
         pd_ = ecrt_domain_data(nullptr);
         // The fake domain is zeroed at reset and never echoes 0x6060 into
@@ -164,9 +167,7 @@ class BrakeGoldenTraceTest : public ::testing::Test {
             feed_display(j, display_seed);
         }
 
-        auto config = plem::fieldbus::test::test_controller_config<6>();
-        controller_ = std::make_unique<SequencingProbe>(config);
-        controller_->set_bus(bus_);
+        controller_ = std::make_unique<SequencingProbe>(config, *bus_, nullptr);
     }
 
     /// One synchronous fake-master cycle in run_loop order: read every servo,
@@ -179,7 +180,7 @@ class BrakeGoldenTraceTest : public ::testing::Test {
             servo->read(pd_);
         }
         controller_->step_brake_requests_for_test(bus_->motion_possible());
-        controller_->execute_state_transitions();
+        controller_->execute_state_transitions(bus_->domain_state().wkc_ok);
         for (const auto& servo : bus_->servo_devices()) {
             servo->write(pd_);
         }
@@ -195,6 +196,14 @@ class BrakeGoldenTraceTest : public ::testing::Test {
     }
     void feed_display(uint32_t joint, uint8_t mode) {
         EC_WRITE_U8(pd_ + pdo_offset(joint, 0x6061), mode);
+    }
+    void feed_position(uint32_t joint, int32_t word) {
+        EC_WRITE_S32(pd_ + pdo_offset(joint, 0x6064), word);
+    }
+    void feed_positions(int32_t word) {
+        for (uint32_t j = 0; j < 6; ++j) {
+            feed_position(j, word);
+        }
     }
 
     /// One cycle for joint 0: feed the drive's statusword, cycle, and return
@@ -244,7 +253,7 @@ class BrakeGoldenTraceTest : public ::testing::Test {
     void arm_motion() {
         flags_ = std::make_shared<plem::core::ControlModeFlags>();
         flags_->motion_enabled.store(true, std::memory_order_release);
-        controller_->set_mode_flags(flags_);
+        controller_->set_mode_flags(flags_.get());
     }
 
     /// One cycle feeding all six joints the same statusword (optionally one
@@ -274,7 +283,7 @@ class BrakeGoldenTraceTest : public ::testing::Test {
         controller_->set_committed_mode_probe(+[](const void*) noexcept { return kFreedrive; }, nullptr);
         flags_ = std::make_shared<plem::core::ControlModeFlags>();
         flags_->set_protective_stop(plem::core::ProtectiveStopSource::EXTERNAL);
-        controller_->set_mode_flags(flags_);
+        controller_->set_mode_flags(flags_.get());
         feed_all(kStNotReady);
         run_cycle();  // the rising edge: forced engage, settled at rest
         ASSERT_TRUE(controller_->request_brake_release(0x3F));
@@ -325,7 +334,7 @@ class BrakeGoldenTraceTest : public ::testing::Test {
         ASSERT_EQ(controller_->brake_engaged(), 0x00);
     }
 
-    std::shared_ptr<EtherCATBus> bus_;
+    std::shared_ptr<Master> bus_;
     std::unique_ptr<SequencingProbe> controller_;
     std::shared_ptr<plem::core::ControlModeFlags> flags_;
     uint8_t* pd_ = nullptr;
@@ -355,9 +364,9 @@ TEST_F(BrakeGoldenTraceTest, MaskedReleaseRequestRunsSequencePoweredOpen) {
 // servo write ahead of the state transitions, the two part here.
 TEST(BrakeGoldenTraceRunLoopTest, TheRealLoopWritesTheHarnessReleaseTrace) {
     FakeEcrt::reset();
-    auto bus = std::make_shared<EtherCATBus>(0);
-    bus->set_servo_config(six_servos());
-    const auto init = bus->initialize();
+    auto bus = std::make_shared<Master>(0);
+    Master::Setup setup{.cycle_time_ns = 1'000'000, .dc_enable = false, .servos = six_servos()};
+    const auto init = bus->configure(setup);
     ASSERT_TRUE(init.is_ok()) << init.message();
     uint8_t* pd = bus->domain_pd();
     for (uint32_t j = 0; j < 6; ++j) {
@@ -368,15 +377,14 @@ TEST(BrakeGoldenTraceRunLoopTest, TheRealLoopWritesTheHarnessReleaseTrace) {
     auto flags = std::make_shared<plem::core::ControlModeFlags>();
     flags->motion_enabled.store(true, std::memory_order_release);
     plem::fieldbus::test::Lockstep gate;
-    EtherCATController<6> controller(plem::fieldbus::test::test_controller_config<6>());
-    controller.set_bus(bus);
-    controller.set_mode_flags(flags);
-    controller.set_shared_data(std::make_shared<plem::core::SharedJointData<6>>());
-    controller.set_monitoring_context(&ctx);
+    auto loop_config = plem::fieldbus::test::test_drive_loop_config<6>();
+    loop_config.mode_flags = flags.get();
+    loop_config.monitoring_context = &ctx;
+    DriveLoop<6> controller(loop_config, *bus, std::make_shared<plem::core::JointExchange<6>>());
     FakeEcrt::set_send_observer([&gate] { gate.on_send(); });
     struct StopLoop {
         plem::fieldbus::test::Lockstep& gate;
-        EtherCATController<6>& controller;
+        DriveLoop<6>& controller;
         ~StopLoop() {
             gate.free_run();
             controller.stop();
@@ -527,10 +535,10 @@ TEST_F(BrakeGoldenTraceTest, StaleFreedriveFlagCannotUnlockProtectiveStopRelease
     // stale flag must not unlock it.
     static constexpr plem::fieldbus::ethercat::CommittedModeSample kTrajectory{true, false};
     controller_->set_committed_mode_probe(+[](const void*) noexcept { return kTrajectory; }, nullptr);
-    auto flags = std::make_shared<plem::core::ControlModeFlags>();
-    flags->set_protective_stop(plem::core::ProtectiveStopSource::EXTERNAL);
-    flags->freedrive_enabled.store(true, std::memory_order_release);  // stale
-    controller_->set_mode_flags(flags);
+    flags_ = std::make_shared<plem::core::ControlModeFlags>();
+    flags_->set_protective_stop(plem::core::ProtectiveStopSource::EXTERNAL);
+    flags_->freedrive_enabled.store(true, std::memory_order_release);  // stale
+    controller_->set_mode_flags(flags_.get());
     step(kStNotReady);  // P-STOP edge consumed (forced engage settles at rest)
     step(kStNotReady);
 
@@ -548,9 +556,9 @@ TEST_F(BrakeGoldenTraceTest, CommittedFreedriveOpensProtectiveStopRecoveryDespit
     // false (the mid-window state).
     static constexpr plem::fieldbus::ethercat::CommittedModeSample kFreedrive{true, true};
     controller_->set_committed_mode_probe(+[](const void*) noexcept { return kFreedrive; }, nullptr);
-    auto flags = std::make_shared<plem::core::ControlModeFlags>();
-    flags->set_protective_stop(plem::core::ProtectiveStopSource::EXTERNAL);  // freedrive flag still false
-    controller_->set_mode_flags(flags);
+    flags_ = std::make_shared<plem::core::ControlModeFlags>();
+    flags_->set_protective_stop(plem::core::ProtectiveStopSource::EXTERNAL);  // freedrive flag still false
+    controller_->set_mode_flags(flags_.get());
     step(kStNotReady);  // P-STOP edge consumed
     step(kStNotReady);
 
@@ -561,17 +569,78 @@ TEST_F(BrakeGoldenTraceTest, CommittedFreedriveOpensProtectiveStopRecoveryDespit
 
 // Scenario 2: repeated release
 
-TEST_F(BrakeGoldenTraceTest, RepeatedReleaseRequeuesSequence) {
+TEST_F(BrakeGoldenTraceTest, RepeatedReleaseOnAnEnabledAxisKeepsItEnabled) {
+    // A mode switch between two motion modes re-requests the release of an
+    // axis that is already released. The walk enters at the step the drive
+    // stands in, so an OPERATION_ENABLED drive is never commanded down to
+    // READY (0x0006: power off, brake closing) and back up.
     controller_->set_brake_release_sequence(0x01);
     walk_release_sequence_and_pin();
 
-    // The sequence path is unfiltered: a second release re-queues it, and from
-    // OPERATION_ENABLED the first step command is the down-transition word
-    // 0x0006 (OP -> READY exists in the table).
     controller_->set_brake_release_sequence(0x01);
-    const auto [cw, mode] = step(kStOpEnabled);
-    EXPECT_EQ(cw, 0x0006);
-    EXPECT_EQ(mode, 0x0A);
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        SCOPED_TRACE("re-release cycle " + std::to_string(cycle));
+        const auto [cw, mode] = step(kStOpEnabled);
+        EXPECT_EQ(cw, 0x000F);
+        EXPECT_EQ(mode, 0x0A);
+    }
+    EXPECT_EQ(controller_->brake_operation_pending() & 0x01, 0x00) << "settled at once";
+    EXPECT_EQ(controller_->brake_engaged() & 0x01, 0x00) << "still released";
+}
+
+TEST_F(BrakeGoldenTraceTest, ReleaseReplacingAWalkingEngageWalksFromTheFirstStepOnALaggingDrive) {
+    // The engage commanded SWITCHED_ON (0x0007) one frame ago; the drive still
+    // reports OPERATION_ENABLED when a release replaces the engage, and obeys
+    // the 0x0007 one frame later. Entering the release at OE would settle it
+    // as released and then trip OPERATION_ENABLED_LOST on that frame; the
+    // release instead walks from READY, as before, and the axis is walking
+    // (not released) while the drive comes down.
+    plem::fieldbus::test::ScopedMonitoringContext ctx;
+    controller_->set_brake_release_sequence(0x01);
+    walk_release_sequence_and_pin();
+    controller_->set_brake_engage_sequence(0x01);
+    ASSERT_EQ(step(kStOpEnabled).first, 0x0007);
+    (void)drain_events(ctx);
+
+    controller_->set_brake_release_sequence(0x01);
+    EXPECT_EQ(step(kStOpEnabled).first, 0x0006) << "walks from READY: not settled on the lagging OE";
+    EXPECT_EQ(step(kStSwitchedOn).first, 0x0006) << "the drive obeyed the old 0x0007: still walking";
+    EXPECT_EQ(controller_->brake_operation_pending() & 0x01, 0x01);
+    ASSERT_EQ(step(kStReady).first, 0x0006);
+    ASSERT_EQ(step(kStReady).first, 0x0007);
+    ASSERT_EQ(step(kStSwitchedOn).first, 0x0007);
+    ASSERT_EQ(step(kStSwitchedOn).first, 0x000F);
+    EXPECT_EQ(step(kStOpEnabled).first, 0x000F);
+    EXPECT_EQ(controller_->brake_engaged() & 0x01, 0x00);
+    const auto events = drain_events(ctx);
+    EXPECT_EQ(count_of(events, EventType::OPERATION_ENABLED_LOST), 0) << "no false trip";
+    EXPECT_EQ(count_of(events, EventType::PROTECTIVE_STOP), 0);
+}
+
+TEST_F(BrakeGoldenTraceTest, ReleaseOnAnUnrecognizedStatuswordWalksFromTheFirstStep) {
+    // An unrecognized word leaves the state machine holding OPERATION_ENABLED,
+    // which is not evidence: a re-release does not enter (and settle) there.
+    controller_->set_brake_release_sequence(0x01);
+    walk_release_sequence_and_pin();
+    ASSERT_EQ(step(kStUnrecognized).first, 0x000F);
+
+    controller_->set_brake_release_sequence(0x01);
+    EXPECT_EQ(step(kStUnrecognized).first, 0x0006) << "walks from READY";
+    EXPECT_EQ(controller_->brake_operation_pending() & 0x01, 0x01) << "not settled on a held state";
+}
+
+TEST_F(BrakeGoldenTraceTest, EngageReplacingAReleaseLeavesAQuickStopWordAlone) {
+    // The hold-word rewrite covers the power ladder only: on a drive in
+    // QUICK_STOP_ACTIVE the engage does not write that state's hold word
+    // (0x0002), which would replace a Disable voltage the ramp stop wrote.
+    controller_->set_brake_release_sequence(0x01);
+    ASSERT_EQ(step(kStNotReady).first, 0x0006);
+    ASSERT_EQ(step(kStReady).first, 0x0006);
+    ASSERT_EQ(step(kStReady).first, 0x0007);
+    ASSERT_EQ(step(kStQuickStopActive).first, 0x0007);  // no row from QSA: the release holds
+
+    controller_->set_brake_engage_sequence(0x01);
+    EXPECT_EQ(step(kStQuickStopActive).first, 0x0007) << "no 0x0002: the standing word is left as is";
 }
 
 // Scenario 3: mid-sequence fault
@@ -1019,7 +1088,7 @@ TEST_F(BrakeGoldenTraceTest, ManualRequestPublishesOnAnAxisWithNoSequence) {
     ASSERT_EQ(controller_->brake_operation_pending() & 0x01, 0x00) << "no sequence is running";
 
     ASSERT_EQ(step(kStFault).first, 0x0000);
-    bus_->reset_all_faults();
+    bus_->request_fault_reset();
     EXPECT_EQ(step(kStFault).first, 0x0080);
     EXPECT_EQ(step(kStFault).first, 0x0000) << "the falling edge does not depend on a sequence either";
     EXPECT_EQ(controller_->brake_operation_pending() & 0x01, 0x00) << "and no sequence was created by the request";
@@ -1878,6 +1947,327 @@ TEST_F(ColdPostEnableTraceTest, AStrictPartnerShowingZeroRefusesTheGroupWhileAnA
     EXPECT_TRUE(events_of(drain_events(ctx), EventType::MODES_OF_OPERATION_MISMATCH).empty());
 }
 
+TEST_F(ColdPostEnableTraceTest, AnAbsentModeAxisIsRefusedEvenWhenItsDisplayShowsTheDeclaredMode) {
+    // Axis 1 declares ABSENT (no 0x6060/0x6061 on the drive). Its display word is
+    // fed the declared mode (CST) — a value that admits a PRE_ENABLE axis — and
+    // the group is still refused: with no display to compare, mode acceptance
+    // never passes for an ABSENT axis, and nothing stands in for the missing
+    // evidence. Axis 0 (POST_ENABLE cold zero) is admitted, not a cause.
+    auto servos = six_servos(plem::fieldbus::ModeDisplayTiming::POST_ENABLE);
+    servos[1].mode_display_timing = plem::fieldbus::ModeDisplayTiming::ABSENT;
+    build(std::move(servos), 0x00);
+    controller_->set_brake_setup({0x03, 0x03, 0x04, 0x08, 0x10, 0x20});  // {0,1} shared, the rest singleton
+    arm_motion();
+    plem::fieldbus::test::ScopedMonitoringContext ctx;
+    step_pair(kStReady, kStReady);
+
+    feed_display(1, 0x0A);
+    ASSERT_TRUE(controller_->request_brake_release(0x01));
+    step_pair(kStReady, kStReady);
+    const auto words = step_pair(kStReady, kStReady);
+    EXPECT_EQ(words.first, 0x0000);
+    EXPECT_EQ(words.second, 0x0000);
+    const auto refusals = events_of(drain_events(ctx), EventType::MODES_OF_OPERATION_MISMATCH);
+    ASSERT_EQ(refusals.size(), 1u) << "only the ABSENT axis is a refusal cause";
+    EXPECT_EQ(refusals[0].joint_id, 1);
+}
+
+// ── ABSENT axes under a declared Operation-Enabled hold: the acknowledged
+//    hold word is the mode evidence (here: 0x100F held, statusword bit 12 acked).
+class HoldEvidenceTraceTest : public BrakeGoldenTraceTest {
+  protected:
+    static constexpr uint16_t kHoldWord = 0x100F;
+    static constexpr uint16_t kStOpEnabledAcked = kStOpEnabled | 0x1000;
+
+    void SetUp() override {
+        auto config = plem::fieldbus::test::test_drive_loop_config<6>();
+        config.operation_enabled_hold = {kHoldWord, 0x1000};
+        build(six_servos(plem::fieldbus::ModeDisplayTiming::ABSENT), 0x00, config);
+    }
+
+    /// Release every axis from READY and walk it to a settled, held OPERATION_ENABLED.
+    void release_to_held_operation_enabled() {
+        feed_all_and_step(kStReady);
+        ASSERT_TRUE(controller_->request_brake_release(0x3F));
+        feed_all_and_step(kStReady);
+        feed_all_and_step(kStReady);
+        feed_all_and_step(kStSwitchedOn);
+        feed_all_and_step(kStSwitchedOn);
+        for (uint32_t j = 0; j < 6; ++j) {
+            ASSERT_EQ(controlword(j), 0x000F) << "the enable step uses the profile row, not the hold word";
+        }
+        feed_all_and_step(kStOpEnabled);
+        feed_all_and_step(kStOpEnabled);
+    }
+};
+
+TEST_F(HoldEvidenceTraceTest, ReleaseIsAdmittedFromRestAndTheAckOpensTheTorqueGate) {
+    arm_motion();
+    plem::fieldbus::test::ScopedMonitoringContext ctx;
+    release_to_held_operation_enabled();
+
+    // Enabled, not acknowledged yet: the hold word is on the wire, torque is
+    // withheld, and this is not a trip (the ack can only follow the enable).
+    for (uint32_t j = 0; j < 6; ++j) {
+        SCOPED_TRACE("joint " + std::to_string(j));
+        EXPECT_EQ(controlword(j), kHoldWord);
+    }
+    EXPECT_FALSE(flags_->all_drives_enabled.load(std::memory_order_acquire));
+    EXPECT_FALSE(flags_->is_external_protective_stop());
+    EXPECT_TRUE(events_of(drain_events(ctx), EventType::MODES_OF_OPERATION_MISMATCH).empty());
+
+    feed_all_and_step(kStOpEnabledAcked);
+    EXPECT_TRUE(flags_->all_drives_enabled.load(std::memory_order_acquire)) << "acknowledged on every axis";
+    EXPECT_FALSE(flags_->is_external_protective_stop());
+    EXPECT_EQ(controlword(0), kHoldWord) << "the hold stands";
+}
+
+TEST_F(HoldEvidenceTraceTest, AnAckLeftOverFromTheLastEnableDoesNotOpenTheTorqueGate) {
+    // Hardware sequence: after an engage the drive rests with the ack bit still
+    // set (0x3221) and keeps it into Switched On. Set before the hold word goes
+    // out, it answers nothing: only an ack that follows a clear reading under
+    // the hold of this enable is evidence.
+    arm_motion();
+    plem::fieldbus::test::ScopedMonitoringContext ctx;
+    release_to_held_operation_enabled();
+    feed_all_and_step(kStOpEnabledAcked);
+    ASSERT_TRUE(flags_->all_drives_enabled.load(std::memory_order_acquire)) << "first enable: clear, then set";
+
+    controller_->request_brake_engage();
+    for (int cycle = 0; cycle < 10 && controller_->brake_engaged() != 0x3F; ++cycle) {
+        feed_all_and_step((controlword(0) == 0x0006 ? kStReady : kStSwitchedOn) | 0x1000);
+    }
+    ASSERT_EQ(controller_->brake_engaged(), 0x3F) << "engaged at rest, ack bit still set";
+
+    ASSERT_TRUE(controller_->request_brake_release(0x3F));
+    feed_all_and_step(kStReady | 0x1000);
+    feed_all_and_step(kStReady | 0x1000);
+    feed_all_and_step(kStSwitchedOn | 0x1000);
+    feed_all_and_step(kStSwitchedOn | 0x1000);
+    feed_all_and_step(kStOpEnabledAcked);
+    feed_all_and_step(kStOpEnabledAcked);
+    ASSERT_EQ(controlword(0), kHoldWord) << "the hold word is on the wire";
+    feed_all_and_step(kStOpEnabledAcked);
+    EXPECT_FALSE(flags_->all_drives_enabled.load(std::memory_order_acquire)) << "a left-over ack is not evidence";
+    // Release admission reads the same evidence.
+    EXPECT_TRUE(events_of(drain_events(ctx), EventType::MODES_OF_OPERATION_MISMATCH).empty());
+    ASSERT_TRUE(controller_->request_brake_release(0x3F));
+    feed_all_and_step(kStOpEnabledAcked);
+    EXPECT_FALSE(events_of(drain_events(ctx), EventType::MODES_OF_OPERATION_MISMATCH).empty())
+        << "a left-over ack admits no release";
+
+    feed_all_and_step(kStOpEnabled);
+    EXPECT_FALSE(flags_->is_external_protective_stop()) << "an ack never accepted cannot be lost";
+    feed_all_and_step(kStOpEnabledAcked);
+    EXPECT_TRUE(flags_->all_drives_enabled.load(std::memory_order_acquire)) << "clear, then set: acknowledged";
+    ASSERT_TRUE(controller_->request_brake_release(0x3F));
+    feed_all_and_step(kStOpEnabledAcked);
+    EXPECT_TRUE(events_of(drain_events(ctx), EventType::MODES_OF_OPERATION_MISMATCH).empty())
+        << "an acknowledged hold admits a release";
+}
+
+TEST_F(HoldEvidenceTraceTest, ALostAckTripsAndTheAxisIsReAdmittedOnceBackAtRest) {
+    arm_motion();
+    plem::fieldbus::test::ScopedMonitoringContext ctx;
+    release_to_held_operation_enabled();
+    feed_all_and_step(kStOpEnabledAcked);
+    ASSERT_TRUE(flags_->all_drives_enabled.load(std::memory_order_acquire));
+    (void)drain_events(ctx);
+
+    // The drive drops the ack while enabled: the in-service mode trip.
+    feed_all_and_step(kStOpEnabled);
+    EXPECT_FALSE(flags_->all_drives_enabled.load(std::memory_order_acquire));
+    EXPECT_TRUE(flags_->is_external_protective_stop());
+    EXPECT_EQ(events_of(drain_events(ctx), EventType::MODES_OF_OPERATION_MISMATCH).size(), 6u);
+    feed_all_and_step(kStOpEnabled);
+    for (uint32_t j = 0; j < 6; ++j) {
+        SCOPED_TRACE("joint " + std::to_string(j));
+        EXPECT_EQ(controlword(j), 0x0007) << "forced engage: the row word replaces the hold word";
+    }
+
+    // Back at rest the episode closes; a recovery release is admitted again.
+    feed_all_and_step(kStSwitchedOn);
+    feed_all_and_step(kStSwitchedOn);
+    feed_all_and_step(kStReady);
+    feed_all_and_step(kStReady);
+    ASSERT_EQ(controller_->brake_engaged(), 0x3F);
+    (void)drain_events(ctx);
+    static constexpr plem::fieldbus::ethercat::CommittedModeSample kFreedrive{true, true};
+    controller_->set_committed_mode_probe(+[](const void*) noexcept { return kFreedrive; }, nullptr);
+    ASSERT_TRUE(controller_->request_brake_release(0x3F));
+    feed_all_and_step(kStReady);
+    feed_all_and_step(kStReady);
+    EXPECT_TRUE(events_of(drain_events(ctx), EventType::MODES_OF_OPERATION_MISMATCH).empty())
+        << "no refusal: the episode was re-armed at rest";
+    EXPECT_EQ(controlword(0), 0x0007) << "the release walks again";
+}
+
+// Drives that read 0x6064 as 0 until they have loaded their position
+// (ServoInfo::position_reads_zero_until_loaded). The fake domain starts zeroed,
+// so every such axis starts unloaded.
+constexpr int32_t kLoadedWord = 12345;
+
+std::vector<ServoInfo> servos_reading_zero_until_loaded(
+    plem::fieldbus::ModeDisplayTiming timing = plem::fieldbus::ModeDisplayTiming::PRE_ENABLE) {
+    auto servos = six_servos(timing);
+    for (auto& servo : servos) {
+        servo.position_reads_zero_until_loaded = true;
+    }
+    return servos;
+}
+
+size_t slave_state_queries() {
+    size_t n = 0;
+    for (const auto& call : FakeEcrt::calls()) {
+        n += call.rfind("slave_config_state(", 0) == 0 ? 1 : 0;
+    }
+    return n;
+}
+
+TEST_F(BrakeGoldenTraceTest, AReleaseIsRefusedUntilEveryDriveReadingZeroUntilLoadedReportsAPosition) {
+    // A release enables against the reported position, so it is admitted only
+    // once every such drive has reported a nonzero word. The readiness a host
+    // gates a motion mode on (release_unready_joints) is that same admission.
+    build(servos_reading_zero_until_loaded(), 0x0A);
+    arm_motion();
+    plem::fieldbus::test::ScopedMonitoringContext ctx;
+    EXPECT_EQ(controller_->release_unready_joints(), 0x3F) << "before the first cycle";
+    feed_positions(kLoadedWord);
+    feed_position(4, 0);
+    feed_all_and_step(kStReady);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x10) << "joint 4 still reads 0";
+    ASSERT_TRUE(controller_->request_brake_release(0x3F));
+    feed_all_and_step(kStReady);
+    feed_all_and_step(kStReady);
+    EXPECT_EQ(controlword(0), 0x0000) << "refused, not walked";
+    EXPECT_EQ(controller_->brake_operation_pending(), 0x00) << "refused and discarded, not parked";
+    feed_position(4, kLoadedWord);
+    feed_all_and_step(kStReady);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x00) << "every drive has reported a position";
+    ASSERT_TRUE(controller_->request_brake_release(0x3F));
+    feed_all_and_step(kStReady);
+    feed_all_and_step(kStReady);
+    EXPECT_EQ(controlword(0), 0x0007) << "the release walks";
+}
+
+TEST_F(BrakeGoldenTraceTest, ADriveBackInNotReadyCountsAsUnloadedUntilItReportsAPositionAgain) {
+    // A drive that reboots reports NOT_READY first: its frames prove nothing
+    // about the position until it reports a nonzero word past NOT_READY.
+    build(servos_reading_zero_until_loaded(), 0x0A);
+    arm_motion();
+    feed_positions(kLoadedWord);
+    feed_all_and_step(kStReady);
+    ASSERT_EQ(controller_->release_unready_joints(), 0x00);
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStNotReady);  // its last word still on the wire
+    EXPECT_EQ(controller_->release_unready_joints(), 0x08) << "back in NOT_READY: booting";
+    feed_position(3, 0);
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStSwitchOnDisabled);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x08) << "past NOT_READY, still reading 0";
+    feed_position(3, kLoadedWord + 7);
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStSwitchOnDisabled);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x00) << "loaded on its first nonzero word";
+}
+
+TEST_F(BrakeGoldenTraceTest, ASlaveOutOfOpCountsAsUnloadedUntilItReportsAPositionAgain) {
+    // Out of OP the image is stale. A drive that came back may still be loading,
+    // so its word is trusted only once nonzero again, even without NOT_READY.
+    build(servos_reading_zero_until_loaded(), 0x0A);
+    arm_motion();
+    feed_positions(kLoadedWord);
+    feed_all_and_step(kStReady);
+    ASSERT_EQ(controller_->release_unready_joints(), 0x00);
+    FakeEcrt::set_slave_config_state(3, 4);  // SAFEOP: no longer counts in the WKC
+    FakeEcrt::set_domain_wc_state(EC_WC_INCOMPLETE);
+    feed_all_and_step(kStReady);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x08) << "out of OP";
+    FakeEcrt::set_domain_wc_state(EC_WC_COMPLETE);
+    FakeEcrt::set_slave_config_state(3, 8);  // back in OP
+    feed_position(3, 0);
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStSwitchOnDisabled);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x08) << "back in OP, still reading 0";
+    feed_position(3, kLoadedWord);
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStSwitchOnDisabled);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x00);
+}
+
+TEST_F(BrakeGoldenTraceTest, ALoadedDriveReadingZeroAgainInOpIsRefusedWhileItsWordReadsZero) {
+    // A drive that reboots while its slave stays in OP may come back at rest
+    // without ever showing NOT_READY, reading 0 again: the load stays latched,
+    // so a release also needs a nonzero word in the frame it is judged on.
+    build(servos_reading_zero_until_loaded(), 0x0A);
+    arm_motion();
+    plem::fieldbus::test::ScopedMonitoringContext ctx;
+    feed_positions(kLoadedWord);
+    feed_all_and_step(kStReady);
+    ASSERT_EQ(controller_->release_unready_joints(), 0x00);
+    // Posted before the frame that reads 0: the consume runs on that frame,
+    // before the same cycle's load tracking, against the previous cycle's latch.
+    ASSERT_TRUE(controller_->request_brake_release(0x3F));
+    feed_position(3, 0);
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStSwitchOnDisabled);  // slave in OP, counter complete
+    EXPECT_EQ(controller_->release_unready_joints(), 0x08) << "at rest past NOT_READY, but reading 0";
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStSwitchOnDisabled);
+    EXPECT_EQ(controlword(0), 0x0000) << "refused, not walked";
+    EXPECT_EQ(controller_->brake_operation_pending(), 0x00) << "refused and discarded, not parked";
+    const auto refusals = events_of(drain_events(ctx), EventType::MODES_OF_OPERATION_MISMATCH);
+    ASSERT_EQ(refusals.size(), 1u);
+    EXPECT_EQ(refusals[0].joint_id, 3);
+    feed_position(3, kLoadedWord);
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStSwitchOnDisabled);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x00) << "nonzero again";
+    ASSERT_TRUE(controller_->request_brake_release(0x3F));
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStSwitchOnDisabled);
+    feed_all_and_step(kStReady, /*except_joint=*/3, kStSwitchOnDisabled);
+    EXPECT_EQ(controlword(0), 0x0007) << "the release walks";
+}
+
+TEST_F(BrakeGoldenTraceTest, OnlyAnIncompleteWorkingCounterQueriesSlaveStatesAndOnlyWhereALoadIsTracked) {
+    // Each slave-state query is a kernel call. A complete working counter
+    // already proves every slave is in OP; a bus with no drive reading 0 until
+    // loaded tracks nothing and is always release ready.
+    build(servos_reading_zero_until_loaded(), 0x0A);
+    arm_motion();
+    feed_positions(kLoadedWord);
+    FakeEcrt::calls().clear();
+    feed_all_and_step(kStReady);
+    EXPECT_EQ(slave_state_queries(), 0u) << "a complete working counter needs no state query";
+    FakeEcrt::set_domain_wc_state(EC_WC_INCOMPLETE);
+    feed_all_and_step(kStReady);
+    EXPECT_EQ(slave_state_queries(), 6u) << "an incomplete cycle queries every slave once";
+
+    build(six_servos(), 0x0A);  // every word 0, nothing declared
+    arm_motion();
+    EXPECT_EQ(controller_->release_unready_joints(), 0x00) << "before the first cycle";
+    FakeEcrt::calls().clear();
+    FakeEcrt::set_domain_wc_state(EC_WC_INCOMPLETE);
+    feed_all_and_step(kStReady);
+    EXPECT_EQ(slave_state_queries(), 0u) << "nothing tracked, nothing queried";
+    EXPECT_EQ(controller_->release_unready_joints(), 0x00);
+}
+
+TEST_F(HoldEvidenceTraceTest, TheReleaseReadinessIsTheWholeAdmissionNotOnlyThePositionLoad) {
+    // A hold-evidence drive is admitted only from rest. One still in FAULT
+    // after start-up has its release discarded, so a host gating on
+    // release_unready_joints must see it unready although its position is loaded.
+    auto config = plem::fieldbus::test::test_drive_loop_config<6>();
+    config.operation_enabled_hold = {kHoldWord, 0x1000};
+    build(servos_reading_zero_until_loaded(plem::fieldbus::ModeDisplayTiming::ABSENT), 0x00, config);
+    arm_motion();
+    feed_positions(kLoadedWord);
+    feed_all_and_step(kStReady, /*except_joint=*/2, kStFault);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x04) << "joint 2 is loaded but in FAULT";
+    feed_all_and_step(kStReady);
+    EXPECT_EQ(controller_->release_unready_joints(), 0x00) << "back at rest";
+}
+
+TEST_F(HoldEvidenceTraceTest, AnInvalidHoldDeclarationIsRefusedByTheConstructor) {
+    auto config = plem::fieldbus::test::test_drive_loop_config<6>();
+    config.operation_enabled_hold = {0x1007, 0x1000};
+    EXPECT_THROW(SequencingProbe(config, *bus_, nullptr), std::invalid_argument);
+    config.operation_enabled_hold = {0x100F, 0x0000};
+    EXPECT_THROW(SequencingProbe(config, *bus_, nullptr), std::invalid_argument);
+}
+
 TEST_F(ColdPostEnableTraceTest, NotReadyIsNotARestingStateForTheZeroException) {
     // The zero exception's resting states are {SWITCH_ON_DISABLED, READY_TO_SWITCH_ON}: a
     // recognized NOT_READY showing 0 is refused (the exception is not
@@ -2111,6 +2501,45 @@ TEST_F(BrakeGoldenTraceTest, RecoveryReleasedArmReEngagesOnAModeExitAndStaysEnga
     EXPECT_EQ(count_of(drain_events(ctx), plem::core::monitoring::EventType::BRAKE_RELEASE), 0);
 }
 
+TEST_F(BrakeGoldenTraceTest, StaleCommandUnderARecoveryReleaseForceEngages) {
+    // The recovery lane released every axis under a protective-stop level that
+    // is already high, so a stale command raises no edge. Its onset is a new
+    // stop cause and must force-engage like a mode trip does; otherwise the
+    // last command keeps being written.
+    enter_recovery_released();
+    plem::fieldbus::test::ScopedMonitoringContext ctx;
+    controller_->run_command_freshness_cycle(/*update_ns=*/1, /*now_ns=*/2);  // armed, fresh
+    feed_all_and_step(kStOpEnabled);
+    (void)drain_events(ctx);
+
+    controller_->run_command_freshness_cycle(1, 2 + plem::fieldbus::kDefaultCommandStaleTimeoutNs);  // stale
+    feed_all_and_step(kStOpEnabled);
+    for (uint32_t j = 0; j < 6; ++j) {
+        SCOPED_TRACE("joint " + std::to_string(j));
+        EXPECT_EQ(controlword(j), 0x0007) << "the forced engage commands every joint down from OE";
+    }
+    EXPECT_EQ(count_of(drain_events(ctx), plem::core::monitoring::EventType::PROTECTIVE_STOP), 1);
+}
+
+TEST_F(BrakeGoldenTraceTest, WkcLossUnderARecoveryReleaseForceEngages) {
+    // Same lane, the WKC watchdog's onset: 5 mismatching cycles at this
+    // fixture's 1 ms period cross the 5 ms threshold.
+    enter_recovery_released();
+    plem::fieldbus::test::ScopedMonitoringContext ctx;
+    controller_->run_watchdog_cycle(/*wkc_ok=*/true);  // armed
+    for (int i = 0; i < 5; ++i) {
+        controller_->run_watchdog_cycle(/*wkc_ok=*/false);
+    }
+    (void)drain_events(ctx);
+
+    feed_all_and_step(kStOpEnabled);
+    for (uint32_t j = 0; j < 6; ++j) {
+        SCOPED_TRACE("joint " + std::to_string(j));
+        EXPECT_EQ(controlword(j), 0x0007) << "the forced engage commands every joint down from OE";
+    }
+    EXPECT_EQ(count_of(drain_events(ctx), plem::core::monitoring::EventType::PROTECTIVE_STOP), 1);
+}
+
 TEST_F(BrakeGoldenTraceTest, PendingForcedEngageSuppressesARecoveryReleaseWhileEveryDriveStaysEnabled) {
     enter_recovery_released();
     plem::fieldbus::test::ScopedMonitoringContext ctx;
@@ -2314,7 +2743,7 @@ TEST_F(BrakeGoldenTraceTest, ForcedEngageKeepsTheStallHistoryOfAWalkingEngage) {
 
     flags_ = std::make_shared<plem::core::ControlModeFlags>();
     flags_->set_protective_stop(plem::core::ProtectiveStopSource::EXTERNAL);
-    controller_->set_mode_flags(flags_);
+    controller_->set_mode_flags(flags_.get());
     ASSERT_EQ(step(kStOpEnabled).first, 0x0007);
     int stalled_joint0 = 0;
     for (const auto& event : drain_events(ctx)) {
@@ -2355,6 +2784,25 @@ TEST_F(BrakeGoldenTraceTest, ForcedEngageReplacesAWalkingReleaseAndKeepsAWalking
     EXPECT_EQ(controller_->brake_operation_pending() & 0x02, 0x00) << "joint 1 settled engaged";
     EXPECT_EQ(controller_->brake_operation_pending() & 0x01, 0x01) << "joint 0 still walking";
     EXPECT_EQ(count_of(drain_events(ctx), plem::core::monitoring::EventType::BRAKE_ENGAGE), 1);
+}
+
+TEST_F(BrakeGoldenTraceTest, EarlyEngageSettleRewritesTheReplacedReleasesWord) {
+    // A release has reached READY and commanded SWITCHED_ON (0x0007 on the
+    // wire, the drive still reports READY) when a protective stop replaces it
+    // with an engage. READY proves the brake closed, so the engage settles at
+    // once without a step command; the wire must then hold READY (0x0006),
+    // not keep the release's 0x0007, which would carry the drive up to
+    // SWITCHED_ON while the axis reads engaged.
+    arm_motion();
+    controller_->set_brake_release_sequence(0x01);
+    ASSERT_EQ(step(kStNotReady).first, 0x0006);
+    ASSERT_EQ(step(kStReady).first, 0x0006);
+    ASSERT_EQ(step(kStReady).first, 0x0007);
+
+    flags_->set_protective_stop(plem::core::ProtectiveStopSource::EXTERNAL);
+    EXPECT_EQ(step(kStReady).first, 0x0006) << "settled at READY: READY's hold word replaces 0x0007";
+    EXPECT_EQ(controller_->brake_operation_pending() & 0x01, 0x00) << "settled engaged";
+    EXPECT_EQ(step(kStReady).first, 0x0006);
 }
 
 TEST_F(BrakeGoldenTraceTest, ForcedEngageThatPreservesEveryAxisStillPublishesBusyAndTheEngageEvent) {
@@ -2872,8 +3320,8 @@ TEST_F(BrakeGoldenTraceTest, FaultResetSetterRefusesAnIntervalThatOverflowsTheCy
     EXPECT_NO_THROW(
         controller_->set_fault_reset_policy(FaultResetPolicy::BOUNDED_AUTO_RESET, FaultResetPacing{UINT32_MAX, 1}));
 
-    auto fast = plem::fieldbus::test::test_controller_config<6>(200);
-    SequencingProbe at_5khz(fast);
+    auto fast = plem::fieldbus::test::test_drive_loop_config<6>(200);
+    SequencingProbe at_5khz(fast, *bus_, nullptr);
     EXPECT_NO_THROW(
         at_5khz.set_fault_reset_policy(FaultResetPolicy::BOUNDED_AUTO_RESET, FaultResetPacing{858'993'459, 1}));
     EXPECT_THROW(at_5khz.set_fault_reset_policy(FaultResetPolicy::BOUNDED_AUTO_RESET, FaultResetPacing{858'993'460, 1}),
@@ -2883,8 +3331,8 @@ TEST_F(BrakeGoldenTraceTest, FaultResetSetterRefusesAnIntervalThatOverflowsTheCy
     // that product would overflow int64 while the shipped {200, 25} is a
     // perfectly valid single cycle (this API takes any positive period;
     // the product hardware range is not its precondition).
-    auto slow = plem::fieldbus::test::test_controller_config<6>(3'000'000);
-    SequencingProbe at_3s(slow);
+    auto slow = plem::fieldbus::test::test_drive_loop_config<6>(3'000'000);
+    SequencingProbe at_3s(slow, *bus_, nullptr);
     EXPECT_NO_THROW(at_3s.set_fault_reset_policy(FaultResetPolicy::BOUNDED_AUTO_RESET, FaultResetPacing{200, 25}));
 }
 
@@ -2893,9 +3341,8 @@ TEST_F(BrakeGoldenTraceTest, DeclaredIntervalIsConvertedAtThisControllersPeriod)
     // up: at 300 µs that is 667, not 200 (a regression that stored the ms
     // value as cycles) and not 666 (floor). Same bus, a controller at 300 µs
     // swapped in for the fixture's 1 ms one so step() drives it.
-    auto cfg = plem::fieldbus::test::test_controller_config<6>(300);
-    auto at_300us = std::make_unique<SequencingProbe>(cfg);
-    at_300us->set_bus(bus_);
+    auto cfg = plem::fieldbus::test::test_drive_loop_config<6>(300);
+    auto at_300us = std::make_unique<SequencingProbe>(cfg, *bus_, nullptr);
     controller_.swap(at_300us);
 
     controller_->set_fault_reset_policy(FaultResetPolicy::BOUNDED_AUTO_RESET, FaultResetPacing{200, 3});
@@ -3169,7 +3616,7 @@ TEST_F(BrakeGoldenTraceTest, AnEnableLossUnderFaultResetPolicyNoneHoldsTheForced
     // The exit is the operator's manual reset: one pulse is published on the
     // faulted axis, and only the drive's recognized SOD answer lets the
     // engage settle and the group close.
-    bus_->reset_all_faults();
+    bus_->request_fault_reset();
     int pulses = 0;
     for (int cycle = 0; cycle < 4; ++cycle) {
         feed_all_and_step(kStOpEnabled, 1, kStFault);
@@ -3187,7 +3634,7 @@ TEST_F(BrakeGoldenTraceTest, AnEnableLossUnderFaultResetPolicyNoneHoldsTheForced
             }
             return out;
         }();
-        // reset_all_faults() posts on every axis: the faulted one publishes
+        // request_fault_reset() posts on every axis: the faulted one publishes
         // (value 1), the five healthy ones are dropped as not-in-FAULT (2).
         ASSERT_EQ(results.size(), 6u);
         std::vector<std::pair<int, int>> seen;

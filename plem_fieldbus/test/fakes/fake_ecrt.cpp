@@ -65,7 +65,9 @@ constexpr size_t kMaxSlaves = plem::fieldbus::test::FakeEcrt::kMaxSlaves;
 
 // ecrt.h only forward-declares the handle types, so distinct byte slots
 // reinterpreted as the opaque pointers are sufficient identities for the fake.
-char g_master_storage;
+constexpr unsigned int kMaxMasters = plem::fieldbus::test::FakeEcrt::kMaxMasters;
+std::array<char, kMaxMasters> g_master_storage{};
+std::array<bool, kMaxMasters> g_master_reserved{};
 char g_domain_storage;
 char g_slave_config_storage[kMaxSlaves];
 uint8_t g_domain_pd[4096];
@@ -204,6 +206,7 @@ void FakeEcrt::reset() {
     g_config_sdo_failures.clear();
     g_config_states.fill({});
     g_request_master_fails = false;
+    g_master_reserved.fill(false);
     g_activate_ret = 0;
     g_config_pdos_failures.clear();
     g_create_domain_fails = false;
@@ -293,7 +296,7 @@ void FakeEcrt::set_send_observer(std::function<void()> observer) {
 }
 
 ec_master_t* FakeEcrt::master() {
-    return reinterpret_cast<ec_master_t*>(&g_master_storage);
+    return reinterpret_cast<ec_master_t*>(&g_master_storage[0]);
 }
 
 void FakeEcrt::set_sync_monitor_drift_ns(unsigned int value) {
@@ -352,11 +355,29 @@ void FakeEcrt::set_slave_config_failure(unsigned int position) {
 
 ec_master_t* ecrt_request_master(unsigned int master_index) {
     record(fmt::format("request_master(index={})", master_index));
-    return g_request_master_fails ? nullptr : reinterpret_cast<ec_master_t*>(&g_master_storage);
+    if (master_index >= kMaxMasters) {
+        std::fprintf(stderr,
+                     "FakeEcrt::ecrt_request_master: master index %u is outside the fake's %u masters (0..%u)\n",
+                     master_index, kMaxMasters, kMaxMasters - 1);
+        std::abort();
+    }
+    if (g_request_master_fails || g_master_reserved[master_index]) {
+        return nullptr;  // a held index: the real master answers -EBUSY, the library NULL
+    }
+    g_master_reserved[master_index] = true;
+    return reinterpret_cast<ec_master_t*>(&g_master_storage[master_index]);
 }
 
-void ecrt_release_master(ec_master_t* /*master*/) {
-    record("release_master");
+void ecrt_release_master(ec_master_t* master) {
+    const char* p = reinterpret_cast<const char*>(master);
+    if (p < g_master_storage.data() || p >= g_master_storage.data() + kMaxMasters) {
+        std::fprintf(stderr, "FakeEcrt::ecrt_release_master: %p is not a fake master handle\n",
+                     static_cast<const void*>(p));
+        std::abort();
+    }
+    const auto index = static_cast<size_t>(p - g_master_storage.data());
+    record(fmt::format("release_master(index={})", index));
+    g_master_reserved[index] = false;
 }
 
 ec_domain_t* ecrt_master_create_domain(ec_master_t* /*master*/) {
@@ -657,7 +678,7 @@ int ecrt_master_sdo_upload(ec_master_t* /*master*/, uint16_t slave_position, uin
         knob != g_sdo_upload_entries.end()) {
         if (knob->second.ret == 0) {
             // A reply larger than the buffer: the master answers -ENOBUFS and writes
-            // nothing (bus.cpp reads that code); the string knob below answers the same.
+            // nothing (master.cpp reads that code); the string knob below answers the same.
             if (knob->second.bytes.size() > target_size) {
                 return -ENOBUFS;
             }

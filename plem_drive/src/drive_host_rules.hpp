@@ -19,7 +19,7 @@
 
 #include <plem/core/types/motion_limit.hpp>
 #include <plem/core/units/pulse.hpp>
-#include <plem/fieldbus/ethercat/controller.hpp>
+#include <plem/fieldbus/ethercat/drive_loop.hpp>
 #include <plem/fieldbus/ethercat/utils/servo_conversions.hpp>
 
 #include "plem/drive/models/drive_model_spec.hpp"
@@ -53,9 +53,9 @@ struct EnableInputs {
     /// approves it. Default false: the only path an unapproved model has.
     bool bench_unapproved = false;
     /// A cst axis on the bus: torque must already stream at the release. A
-    /// bus without one holds the position it finds (EtherCATController::open_command_epoch).
+    /// bus without one holds the position it finds (DriveLoop::open_command_epoch).
     bool streams_torque = true;
-    bool stopping = false;  ///< EtherCATController::ramp_stop_active()
+    bool stopping = false;  ///< DriveLoop::ramp_stop_active()
 };
 
 [[nodiscard]] constexpr EnableAction decide_enable(EnableInputs in) noexcept {
@@ -130,7 +130,7 @@ enum class StopAction : uint8_t {
     return static_cast<double>(past) / encoder_resolution;
 }
 
-/// MotionLimit per axis for the RT safety step (set_drive_limits).
+/// MotionLimit per axis for the RT safety step (DriveLoopConfig::Drive).
 /// effort_limit is informational (MotionLimit::is_valid wants > 0); the
 /// drive-side clamp is ServoInfo's; a csp or csv axis has none (+inf).
 template <size_t N>
@@ -149,7 +149,7 @@ template <size_t N>
     return out;
 }
 
-/// Each axis's stop deceleration for EtherCATController::set_drive_stop; 0 on a cst axis.
+/// Each axis's stop deceleration for DriveLoopConfig::Drive; 0 on a cst axis.
 template <size_t N>
 [[nodiscard]] std::array<double, N> drive_stop_decelerations(const models::DriveModelSpec<N>& spec) noexcept {
     std::array<double, N> out{};

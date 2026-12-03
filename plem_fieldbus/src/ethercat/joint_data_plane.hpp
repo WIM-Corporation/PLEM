@@ -9,8 +9,8 @@
 #include <memory>
 #include <vector>
 
+#include <plem/core/types/joint_exchange.hpp>
 #include <plem/core/types/joint_state.hpp>
-#include <plem/core/types/shared_joint_data.hpp>
 
 #include "ethercat/internal_visibility.hpp"
 #include "plem/fieldbus/ethercat/servo/device.hpp"
@@ -19,7 +19,7 @@ namespace plem::fieldbus::ethercat {
 
 // Package-private joint data plane (deliberately not an installed header):
 // the per-cycle joint data the RT loop exchanges with the host over the
-// SharedJointData seqlock plane: actuals out, command and targets in.
+// JointExchange seqlock plane: actuals out, command and targets in.
 //
 // Scope is joint data only. The control command and the phase-lock epoch also
 // ride shared memory but are not joint data, and stay with the loop that acts
@@ -31,31 +31,34 @@ namespace plem::fieldbus::ethercat {
 // target buffers; the remaining members are run-scoped by the same
 // construction.
 //
-// The shared-data handle is a reference to the controller's own, not a copy,
+// The exchange handle is a reference to DriveLoop's own, not a copy,
 // so every consumer in a cycle (these buffers and the phase-lock epoch)
 // dereferences the same handle. The handle is non-null for the whole run (validate_preconditions
-// refuses to start without it) and cannot change under a run:
-// set_shared_data() refuses once start() has returned
-// (EtherCATController::throw_if_running).
+// refuses to start without it) and never changes: the constructor sets it.
 //
-// Every buffer below is DOF-sized: EtherCATController::validate_preconditions()
+// Every buffer below is DOF-sized: DriveLoop::validate_preconditions()
 // refuses to start unless the bus's servo_count() == DOF.
 template <size_t DOF>
 class PLEM_FIELDBUS_INTERNAL JointDataPlane {
   public:
-    /// @param shared        the controller's shared-data handle (non-null);
+    /// @param exchange      DriveLoop's exchange handle (non-null);
     ///                       must outlive this plane (it is a member of the
     ///                       object running the loop)
-    explicit JointDataPlane(const std::shared_ptr<plem::core::SharedJointData<DOF>>& shared) : shared_(shared) {}
+    explicit JointDataPlane(const std::shared_ptr<plem::core::JointExchange<DOF>>& exchange) : exchange_(exchange) {}
 
     /// Snapshot the drives' actual position/velocity/torque, then publish the
     /// snapshot on the shared-data plane. A drive that is not yet
     /// initialized holds its previous sample rather than publishing a zero
-    /// readers cannot tell from a real measurement.
+    /// readers cannot tell from a real measurement; a drive whose frame
+    /// carries no position (DeviceServo::position_reported) holds its previous
+    /// position the same way. Before the first position this run there is none
+    /// to hold (the plane is run-scoped), so 0.0 goes out.
     void publish_actuals(const std::vector<std::shared_ptr<DeviceServo>>& servos) {
         for (size_t i = 0; i < DOF; ++i) {
             if (servos[i]->is_initialized()) {
-                actuals_[i].position_actual_value = servos[i]->get_actual_position().value();
+                if (servos[i]->position_reported()) {
+                    actuals_[i].position_actual_value = servos[i]->get_actual_position().value();
+                }
                 actuals_[i].velocity_actual_value = servos[i]->get_actual_velocity().value();
                 actuals_[i].torque_actual_value = servos[i]->get_actual_torque().value();
             }
@@ -65,7 +68,7 @@ class PLEM_FIELDBUS_INTERNAL JointDataPlane {
         for (size_t i = 0; i < DOF; ++i) {
             actual_values.states[i] = actuals_[i];
         }
-        shared_->joint_actual.write(actual_values);
+        exchange_->joint_actual.write(actual_values);
     }
 
     /// Latch this cycle's command (each joint in the unit of its mode of operation:
@@ -80,7 +83,7 @@ class PLEM_FIELDBUS_INTERNAL JointDataPlane {
         // can never succeed; keep the previous command immediately (the same
         // ZOH an exhausted spin would give, without spending the spin).
         plem::core::JointCommand<DOF> latest;
-        if (!shared_->command.try_read(latest)) {
+        if (!exchange_->command.try_read(latest)) {
             // Writer mid-write: previous command re-sent this cycle (zero-order
             // hold). Observability for the phase-lock acceptance gate:
             // after alignment this count must not grow.
@@ -103,7 +106,7 @@ class PLEM_FIELDBUS_INTERNAL JointDataPlane {
         // the retry budget (kMaxRetries, measured ~4.6 µs) burns without buying a
         // result. Monitoring data: the previous cycle's copy is fine.
         plem::core::JointTargetValues<DOF> target_data;
-        if (shared_->joint_target.try_read(target_data)) {
+        if (exchange_->joint_target.try_read(target_data)) {
             for (size_t i = 0; i < DOF; ++i) {
                 target_values_[i] = target_data.commands[i];
             }
@@ -137,7 +140,7 @@ class PLEM_FIELDBUS_INTERNAL JointDataPlane {
     }
 
   private:
-    const std::shared_ptr<plem::core::SharedJointData<DOF>>& shared_;
+    const std::shared_ptr<plem::core::JointExchange<DOF>>& exchange_;
 
     std::array<plem::core::JointActual, DOF> actuals_{};
     std::array<double, DOF> command_{};

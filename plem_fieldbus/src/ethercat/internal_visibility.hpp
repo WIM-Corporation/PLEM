@@ -33,7 +33,7 @@
 // stays hidden with or without its marker), and the target's
 // VISIBILITY_INLINES_HIDDEN, which hides inline functions (in-class members,
 // `inline`/constexpr functions, and the std instantiations above) except the
-// members of an explicitly instantiated template (EtherCATController<N>)
+// members of an explicitly instantiated template (DriveLoop<N>)
 // and anything with an explicit visibility attribute.
 // The marker is therefore load-bearing on what is not inline (a plain function
 // template such as run_brake_cycle_step, an out-of-class member definition), on

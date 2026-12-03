@@ -24,7 +24,7 @@ open(f"{tmp}/fleet.py", "w").write(
 )
 
 
-def run(keys: list[bytes], typeahead: bytes = b"") -> list[str]:
+def run(keys: list[bytes], typeahead: bytes = b"") -> tuple[list[str], bytes]:
     calls = f"{tmp}/calls"
     if os.path.exists(calls):
         os.unlink(calls)
@@ -66,7 +66,8 @@ def run(keys: list[bytes], typeahead: bytes = b"") -> list[str]:
     except OSError:
         pass
     os.waitpid(pid, 0)
-    return open(calls).read().split("\n")[:-1] if os.path.exists(calls) else []
+    got = open(calls).read().split("\n")[:-1] if os.path.exists(calls) else []
+    return got, output
 
 
 cases = {
@@ -99,10 +100,15 @@ expected = {
         "decline",
     ],
 }
+PRO_LINK = b"https://www.wimcorp.co.kr/en/product/plem"
 for name, (keys, ahead) in cases.items():
-    got = run(keys, ahead)
+    got, output = run(keys, ahead)
     ok = got == expected[name]
     failed += not ok
     print(("PASS" if ok else "FAIL"), name, got)
+    # Whatever the answer, the email screen that ends the question shows where to ask about PLEM Pro.
+    shown = PRO_LINK in output
+    failed += not shown
+    print(("PASS" if shown else "FAIL"), name, "shows the PLEM Pro link")
 subprocess.run(["rm", "-rf", tmp])
 sys.exit(failed)
