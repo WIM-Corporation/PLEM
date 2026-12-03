@@ -19,6 +19,7 @@
 
 namespace plem::drive::tool {
 
+using detail::drive_bus_setup;
 using detail::prepare_drive_bus;
 
 namespace {
@@ -63,13 +64,14 @@ int tool_probe(const std::vector<std::string>& args, std::ostream& /*out*/, std:
     return std::visit(
         [&](const auto& spec) {
             try {
-                auto bus = std::make_shared<fieldbus::ethercat::EtherCATBus>(*master);
-                if (const core::Result<void> prepared = prepare_drive_bus(spec, bus.get()); !prepared) {
+                auto bus = std::make_shared<fieldbus::ethercat::Master>(*master);
+                auto prepared = prepare_drive_bus(spec, bus.get());
+                if (!prepared) {
                     err << prepared.message() << "\n";
                     return kToolRefused;
                 }
-                bus->set_probe(true);
-                if (const core::Result<void> probed = bus->initialize(); !probed) {
+                if (const core::Result<void> probed = bus->probe(drive_bus_setup(spec, std::move(prepared).value()));
+                    !probed) {
                     err << probed.message() << "\n";
                     return bus->identity_rebenchable() ? kToolRebench : kToolRefused;
                 }

@@ -25,7 +25,7 @@ struct BrakeLogicState {
     /// Previous cycle's protective-stop level (rising-edge detection).
     bool last_protective_stop_active{false};
 
-    /// A safety-forced engage (protective stop rising edge or a mode trip) is still
+    /// A safety-forced engage (protective stop rising edge or a stop trigger) is still
     /// completing; every release path stays suppressed until the pending
     /// flag resolves: motion observed no longer possible (any axis seen off
     /// OPERATION_ENABLED, not a closure barrier), or the stop cleared first.
@@ -43,7 +43,7 @@ enum class BrakeEffectKind : uint8_t {
     /// itself emits BRAKE_ENGAGE). A user / request-mask engage: an axis
     /// already walking an engage restarts from the first step.
     START_ENGAGE,
-    /// The safety-forced engage (protective stop rising edge, or a mode trip):
+    /// The safety-forced engage (protective stop rising edge, or a stop trigger):
     /// same closure, busy publication and BRAKE_ENGAGE as
     /// START_ENGAGE, but an axis already walking an engage keeps its head,
     /// remaining steps and stall history (only axes with an active release
@@ -57,7 +57,7 @@ enum class BrakeEffectKind : uint8_t {
     /// engage. No sequence is touched.
     EMIT_BRAKE_ENGAGE_ONLY,
     /// Emit PROTECTIVE_STOP, once per trigger: the aggregate rising edge, or
-    /// a mode trip arriving under an already-active level.
+    /// a stop trigger arriving under an already-active level.
     EMIT_PROTECTIVE_STOP,
     /// Emit PROTECTIVE_STOP_CLEAR (pending resolved by the stop clearing
     /// before the engage was observed complete).
@@ -86,29 +86,26 @@ struct BrakeEffect {
 struct CommittedModeSample {
     bool motion{false};  ///< committed mode is motion-capable
     /// Committed protective-stop recovery lane: safety mode protective stop and mode FREEDRIVE,
-    /// from the same snapshot word (see
-    /// EtherCATController::set_committed_mode_probe).
+    /// from the same snapshot word (see CommittedModeProbe,
+    /// drive_loop_config.hpp).
     bool protective_stop_recovery{false};
 };
 
 /// @brief Inputs to the control-leg brake decision (first safety sample)
 struct BrakeControlInputs {
-    /// EtherCATBus::motion_possible() (servo-level fact). Anything but YES,
+    /// Master::motion_possible() (servo-level fact). Anything but YES,
     /// including UNDEFINED, counts as "motion not possible".
     core::TriState motion_possible{core::TriState::UNDEFINED};
     /// First protective-stop sample of the cycle (INTERNAL | EXTERNAL level).
     bool protective_stop_active{false};
-    /// In-service trip (mode trip or enable loss): a new
-    /// per-axis onset detected by the previous sequencing step: an enabled
-    /// axis seen leaving its declared mode of operation, or a released
-    /// axis seen leaving OPERATION_ENABLED outside a walking sequence (the
-    /// controller reports each axis once per episode, by cause).
+    /// A new stop cause since the previous step; DriveLoop raises it once per
+    /// cause (the list of causes is DriveLoop::stop_trigger_pending_'s).
     /// Treated as a stop trigger exactly like the aggregate protective stop rising
     /// edge, through the same branch, so the forced engage starts even while
     /// the aggregate level is already active (a protective-stop recovery freedrive
     /// with the brakes open has no rising edge left to fire). Coinciding
     /// with a rising edge it fires the trigger once.
-    bool mode_trip{false};
+    bool stop_trigger{false};
 };
 
 /// Static effect bound for the control leg: pending-resolution emit (1) +
@@ -161,8 +158,8 @@ struct BrakeRequestInputs {
     /// the axis is accepted in its declared mode of operation (initialized,
     /// recognized statusword, 0x6061 display == declaration, or, for a
     /// POST_ENABLE axis, the cold zero-display exception of
-    /// EtherCATController::release_admissible()). Recomputed every cycle by
-    /// the controller and already closed over the brake groups. The consumed
+    /// DriveLoop::release_admissible()). Recomputed every cycle by
+    /// DriveLoop and already closed over the brake groups. The consumed
     /// release is compared as passed: `release_mask ⊆ release_ready` starts
     /// it, anything else refuses the whole request
     /// (EMIT_RELEASE_REFUSED; no partial release: the group closure the
@@ -189,7 +186,7 @@ struct BrakeRequestDecision {
 
 /// @brief Pure function: control-leg (safety-trigger) brake decision for one RT cycle
 ///
-/// 1. On protective stop trigger (rising edge, or a mode trip) -> always
+/// 1. On protective stop trigger (rising edge, or a stop trigger) -> always
 ///    force-engage all brakes and mark the engage pending
 /// 2. While the forced engage is pending -> resolve it once motion is no
 ///    longer possible (BRAKE_ENGAGE), or once the stop cleared first
@@ -210,9 +207,9 @@ struct BrakeRequestDecision {
     BrakeControlDecision decision;
     decision.next_state = state;
 
-    // The aggregate level's rising edge, or a mode trip (a new stop cause under
+    // The aggregate level's rising edge, or a stop trigger (a new stop cause under
     // a level that may already be active); one trigger either way.
-    const bool triggered = (in.protective_stop_active && !state.last_protective_stop_active) || in.mode_trip;
+    const bool triggered = (in.protective_stop_active && !state.last_protective_stop_active) || in.stop_trigger;
     decision.next_state.last_protective_stop_active = in.protective_stop_active;
     const bool motion_possible = (in.motion_possible == core::TriState::YES);
 
@@ -305,7 +302,7 @@ enum class FaultResetPolicy : uint8_t {
 /// FAULT_REACTION_ACTIVE, a held unrecognized word included), which requests
 /// are accepted (a recognized FAULT only) and where an episode starts and
 /// ends live in sequence_step.hpp / device.cpp, not here. Time is the source
-/// of truth: the controller converts the interval to cycles when configured
+/// of truth: DriveLoop converts the interval to cycles when configured
 /// (cycles_at_least, rounded up to the period), so the window does not shrink
 /// with the control period. Not a wall-clock guarantee. Declared only with
 /// BOUNDED_AUTO_RESET; NONE carries no pacing.
@@ -329,7 +326,7 @@ static_assert(std::is_trivially_copyable_v<FaultResetPacing>);
 inline constexpr uint32_t kMaxSupportedFaultResetAttempts = 10'000;
 
 /// @brief Policy × pacing validity: the one rule, shared by the model-spec
-/// gate and the controller setter (each adds its own error context). ok =
+/// gate and the DriveLoop constructor (each adds its own error context). ok =
 /// valid. Presence is part of the rule: NONE must carry no pacing (a
 /// declared pacing with no policy would be silently ignored), and
 /// BOUNDED_AUTO_RESET must carry one (no default pacing exists). The

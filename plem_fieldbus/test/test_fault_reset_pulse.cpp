@@ -41,7 +41,7 @@ TEST(FaultResetPulse, PublishedPulseIsAlwaysFollowedByALowFrame) {
             // the low erases a command the decider produced on this same
             // cycle, so it cannot fire once the sequence that wanted it is
             // gone. (That the erasure persists is a property of the caller's
-            // store, pinned in test_ethercat_bus_fake_master.cpp.)
+            // store, pinned in test_master_fake_master.cpp.)
             EXPECT_EQ(f.controlword, kCia402DisableVoltageControlword)
                 << "request=" << request << " eligible=" << eligible;
             EXPECT_NE(f.request, FaultResetRequest::CONSUMED);

@@ -217,8 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     import rclpy
     from rclpy.executors import ExternalShutdownException
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-    from plem_drive_msgs.msg import DriveStatus
-    from plem_rt_msgs.msg import RtEvent, RtRawBatch
+    from plem_msgs.msg import DriveStatus, RtEvent, RtRawBatch
 
     from plem.drive.bus import forget_cleared
 

@@ -25,7 +25,6 @@ CHECK = {
     "implementation_revision": "0.11.0",
     "config_digest": "sha256:aa",
     "profile_digest": "sha256:bb",
-    "bus_name": "secret_line_3",
     "sync_mode": "drive_default",
     "slaves": [
         {

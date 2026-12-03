@@ -68,7 +68,7 @@ struct WatchdogResult {
 // Host command writer → EtherCAT command freshness
 
 /// @brief Default freshness budget for the host command writer → EtherCAT
-/// loop. EtherCATController starts with it; a
+/// loop. DriveLoop starts with it; a
 /// host may set its own (set_command_stale_timeout_ns; the drive layer uses
 /// plem::drive::kCommandStaleTimeoutNs).
 ///
@@ -83,7 +83,7 @@ struct WatchdogResult {
 /// Scope of that bound: it arms on the first stamped write (update_ns == 0 is
 /// bring-up, not stale), and the 0.1 s ends at the protective stop latch; what happens
 /// to the frozen value after the latch is the command owner's: with declared
-/// drive limits EtherCATController's torque gate writes 0 Nm from that cycle
+/// drive limits DriveLoop's torque gate writes 0 Nm from that cycle
 /// on (drive_safety.hpp); otherwise the host relies on the forced engage and
 /// its control thread's own zero-torque branches.
 ///

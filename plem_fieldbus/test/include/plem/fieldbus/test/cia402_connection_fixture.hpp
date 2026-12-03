@@ -4,9 +4,9 @@
 /// @file cia402_connection_fixture.hpp
 /// @brief One complete CiA 402 bus input shared by the two halves of the
 /// assembly→bus connection contract: the producer test (whatever assembly
-/// layer builds the bus from model constants → EtherCATBus injection) pins
+/// layer builds the bus from model constants → Master injection) pins
 /// that the assembly hands the bus exactly this data; the consumer test
-/// (plem_fieldbus fake master: EtherCATBus::initialize() → ecrt effects)
+/// (plem_fieldbus fake master: Master::configure() → ecrt effects)
 /// feeds exactly this data in. Each compares at its own boundary, so together
 /// they pin the connection without linking a fake master into the assembly
 /// layer (whose tests link the real fieldbus library).
@@ -25,7 +25,7 @@
 ///
 /// Torque limits are deliberately not part of this contract: the producer
 /// takes them from its URDF (its test compares them against the loader), the
-/// consumer leaves ServoInfo's defaults.
+/// consumer uses ±200 Nm.
 #pragma once
 
 #include <array>
@@ -150,13 +150,13 @@ inline constexpr uint32_t kIoProductCode = 0x00C0DE11;
 
 /// The IOInfo the bus must receive for the fixture's IO slave.
 inline IOInfo io_info() {
-    return IOInfo{.vendor_id = kIoVendorId, .product_code = kIoProductCode};
+    return IOInfo{.vendor_id = kIoVendorId, .product_code = kIoProductCode, .slave_position = kIoSlavePosition};
 }
 
 /// The six ServoInfos the bus must receive, in joint order. `pdo_mapping`
 /// points at kLayout for every axis (the producer's own graph is compared by
-/// content and by same-slave sharing, never by address). Torque limits stay
-/// at ServoInfo's defaults; see the file comment.
+/// content and by same-slave sharing, never by address). Torque limits are
+/// ±200 Nm; see the file comment.
 inline std::vector<ServoInfo> servo_infos() {
     std::vector<ServoInfo> infos;
     infos.reserve(kServoSpecs.size());
@@ -167,10 +167,13 @@ inline std::vector<ServoInfo> servo_infos() {
             .factors = make_axis_factors(kServoSpecs[i]),
             .flip = kFlipJoints[i],
             .joint_offset = Pulse(kJointOffsets[i]),
+            .max_torque_nm = 200.0,
+            .min_torque_nm = -200.0,
             .dc_assign_activate = kDcAssignActivate,
             .dc_sync0_shift_ns = kDcSync0ShiftNs,
             .dc_sync0_cycle_ns = kDcSync0CycleNs,
             .cia402_profile = kCia402Profile,
+            .modes_of_operation = OperationMode::CYCLIC_SYNC_TORQUE,
             .mode_display_timing = ModeDisplayTiming::PRE_ENABLE,
             .od_offset = kChannelOffsets[i],
             .slave_position = kSlavePositions[i],

@@ -25,8 +25,8 @@ static_assert(kRtRawStream.qos == plem::core::monitoring::QoSPreset::BestEffort,
 RtRawBatcher::RtRawBatcher(rclcpp::Node& node)
     : clock_(node.get_clock()),
       // Depth counts batches (StreamTraits descriptor).
-      publisher_(node.create_publisher<plem_rt_msgs::msg::RtRawBatch>(kRtRawStream.topic,
-                                                                      rclcpp::QoS(kRtRawStream.depth).best_effort())) {
+      publisher_(node.create_publisher<plem_msgs::msg::RtRawBatch>(kRtRawStream.topic,
+                                                                   rclcpp::QoS(kRtRawStream.depth).best_effort())) {
     const size_t k = kBatchSamples;
     const size_t kj = size_t{kBatchSamples} * plem::core::kMaxBusAxes;
     for_each_rt_raw_array([&](const char*, auto array, auto) { (batch_.*array).reserve(k); },

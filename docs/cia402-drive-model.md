@@ -195,7 +195,7 @@ Where each check runs and what a loaded result guarantees: [`docs/internals/driv
   mapping line counts `slaves[k]` and `axes[i]` after the expansion.
 - **`pdo_mapping: scanned`** is carried in the value spec as `sync_count 0` (one normalized line
   `slaves[s].pdo_mapping.sync_count=0`; the digest of a declared file does not change). The slave builds no
-  graph. In bus initialize Step 3 (after the master is acquired, before devices are created) the bus reads
+  graph. In bus `configure()` Step 3 (after the master is acquired, before devices are created) the bus reads
   the mapping with `ecrt_master_get_sync_manager/get_pdo/get_pdo_entry` and runs `validate_pdo_mapping` for
   every axis of that slave. It refuses before activation, the refusal saying: a missing role names the slave,
   revision and role; a failed read names where (SM/PDO/entry); an incomplete scan (sync_count 0) names
@@ -216,7 +216,7 @@ Where each check runs and what a loaded result guarantees: [`docs/internals/driv
 - name: j0                             # §4.5 — the host interface name; a duplicate anywhere in the file is refused
   channel: 2                           # which CiA 402 axis inside the drive (from 1) — od_offset = (channel − 1) × 0x800
   mode: cst                            # cst | csp | csv — per axis; one bus may mix them (§4.2b)
-  mode_display_timing: post_enable     # pre_enable | post_enable — left out = pre_enable (§4.2a)
+  mode_display_timing: post_enable     # pre_enable | post_enable | absent — left out = pre_enable (§4.2a)
   factors:                             # unit conversion — formulas and parameters per unit, no precomputed factor
     gear_ratio: 100.0                  # once per axis — the torque, position and velocity conversions use it
     encoder_resolution: 65536          # once per axis — position and velocity use it
@@ -267,6 +267,11 @@ The unit definitions are `TorqueUnit` and `MotionUnit` in
 - **Optional; left out = `pre_enable`.** Accepted values:
   - `pre_enable` — the drive sets 0x6061 (mode display) to the requested 0x6060 before enable;
   - `post_enable` — 0x6061 stays 0 until the first enable.
+  - `absent` — the drive has no 0x6060/0x6061 at all (the object dictionary does not carry them; its mode is
+    selected some other way, e.g. a controlword bit). The PDO layout is not required to map them. There is no
+    display to compare, so mode acceptance never passes for the axis: release is refused with
+    `MODES_OF_OPERATION_MISMATCH` and an enabled axis trips as a mode mismatch. Nothing stands in for the
+    missing display, so such an axis is not admitted into its mode.
 
   An unknown value is refused by the file layer. Left out, the loader writes `pre_enable`: the same spec, and so
   the same §7 digests, as a file that writes it. `pre_enable` is the stricter reading: release is admitted only
@@ -292,7 +297,7 @@ The required PDO roles are the common roles plus the mode's target (0x6071, 0x60
 are optional (source of truth: `validate_pdo_mapping`). `csp` ran in every hardware session (two A6B drives,
 [`docs/hardware-evidence.md`](hardware-evidence.md)); `csv` and `cst` in shorter runs listed there.
 
-**When a command is applied** (`EtherCATController::run_drive_command_cycle`). A command goes to the drive
+**When a command is applied** (`DriveLoop::run_drive_command_cycle`). A command goes to the drive
 only in a cycle where the torque gate is open (host enable ∧ every axis Operation enabled ∧ no protective
 stop), the host has written a command (stamp ≠ 0; on a bus without a `cst` axis, a command written **after**
 the last release; "Release hold" below), and **every** axis's command passes its check. On such a bus the
@@ -337,7 +342,7 @@ step). From the next cycle every axis is neutral. The engage is not skipped even
 The same command after a reset trips again.
 
 **Release hold** (a bus without a `cst` axis). A release (`DriveHost::enable`) does not need a command stream
-first. The release is marked (`EtherCATController::open_command_epoch`) and a command written before it is not
+first. The release is marked (`DriveLoop::open_command_epoch`) and a command written before it is not
 applied. Until the host writes its first command after the release, a `csp` axis holds the position it found at
 the release (a target taken from the measurement of the first cycle with the gate open and then kept; it does not
 follow a sagging actual) and a `csv` axis commands 0 rad/s; these targets get the checks above. The host's first
@@ -422,10 +427,10 @@ shared brake, for example) cannot be declared in the file; such drives are kept 
 |---|---|---|---|---|
 | Direction | `flip` | Sign inversion at the PDO boundary. With flip `hw = offset − value`, otherwise `value + offset` (`Pulse::to_hardware`, saturating) | `ServoInfo::flip` → `DeviceServo`. The sign is inverted on the host; PLEM does not write 0x607E (Polarity) | bool. The physical direction = the bench |
 | Zero | `zero_offset_count` (int32) | The **hardware position count** at q = 0, in position encoder counts. Flip is not applied to it first. It is not the drive's Home offset (0x607C) or Position offset (0x60B0); PLEM does not write those | `ServoInfo::joint_offset` via `AxisSafety::zero_offset_count` | int32. Where the value came from and whether the reference survives a restart = the bench plus the §6 binding. `0` too only as a measured, bound value |
-| Travel | `limits.position: {min_rad, max_rad}` or `null` | Output-shaft rad, joint coordinates relative to `zero_offset_count`. `null` = an axis with no end stops (±inf). The check runs on the host; PLEM does not write 0x607D (Software position limit) | `AxisSafety::position_min/max_rad` → `EtherCATController::set_drive_limits` → the RT drive safety step `run_drive_safety_cycle` (every cycle: limit check → internal protective stop; the forced engage sequence starts in the same cycle, and when the brake actually engages differs per drive) + the `csp` command check (§4.2b) (on hardware: the command check, and an axis outside the limits at start) | finite and min < max, or `null`; `null` requires `zero_offset_count: 0` and is an endless axis in every mode (below; `validate_drive_model_spec`) |
+| Travel | `limits.position: {min_rad, max_rad}` or `null` | Output-shaft rad, joint coordinates relative to `zero_offset_count`. `null` = an axis with no end stops (±inf). The check runs on the host; PLEM does not write 0x607D (Software position limit) | `AxisSafety::position_min/max_rad` → `DriveLoopConfig::Drive::limits` → the RT drive safety step `run_drive_safety_cycle` (every cycle: limit check → internal protective stop; the forced engage sequence starts in the same cycle, and when the brake actually engages differs per drive) + the `csp` command check (§4.2b) (on hardware: the command check, and an axis outside the limits at start) | finite and min < max, or `null`; `null` requires `zero_offset_count: 0` and is an endless axis in every mode (below; `validate_drive_model_spec`) |
 | Velocity limit | `limits.velocity_rad_s` | Output-shaft rad/s, > 0. The check runs on the host; PLEM does not write 0x607F or 0x6080 | the same step (`|v| ≤ limit`) + the `csp` one-cycle step and `csv` command checks (§4.2b) (on hardware: the measured-velocity stop and the `csv` command check) | finite and positive (`validate_drive_model_spec`); on a `csp` axis also above one position count per cycle (two on an endless axis), so that `velocity_cap_rad_s` > 0 (§4.2b) |
-| Stop deceleration | `limits.acceleration_rad_s2`, **`csp` and `csv` axes only**: required there (missing is refused with a fix message), refused on a `cst` axis | Output-shaft rad/s², > 0 (the same joint frame as the other limits). The deceleration a requested stop brings the commands to rest at. The deceleration is applied on the host; PLEM does not write 0x6084 or 0x6085 (`startup_sdo` sets the drive's). Write no more than the drive's 0x6085 (§4.10) | `AxisSafety::acceleration_rad_s2` → `EtherCATController::set_drive_stop` → the requested stop (§4.10) | `csp`, `csv`: finite and positive; `cst`: 0 (`validate_drive_model_spec`; the file layer refuses a missing key, a value of 0 or less and the key on a `cst` axis first). Whether the axis really stops at it = hardware: the bench's `stop-decel` item checks only that the stop is, on average, no sharper than 1.1 × this value; on the A6B example (95 rad/s², no load) it measured about 33 to 43 rad/s² ([`hardware-evidence.md`](hardware-evidence.md)) |
-| Torque limit | `limits.torque_nm: {min, max}`, **`cst` axes only**: required on a `cst` axis, refused by the loader on a `csp` or `csv` axis | Output-shaft Nm, **min < 0 < max required** (a clamp that cannot carry 0 Nm would distort a stop command). A host-side clamp; PLEM does not write 0x6072 (Max torque) | the clamp of `ServoInfo::min/max_torque_nm` (`DeviceServo::set_command`); on a `cst` axis `AxisSafety::torque_min/max_nm` is carried, so a default has no way in. A `csp` or `csv` axis sends no torque command, so it has no clamp: the drive's own loop produces its torque, bounded by the drive's 0x6072 (value spec 0/0, carried as the widest finite band, `MotionLimit::effort_limit` = +inf) | `cst`: finite, min < 0 < max; otherwise 0/0 (`validate_drive_model_spec`). Physical plausibility = the bench |
+| Stop deceleration | `limits.acceleration_rad_s2`, **`csp` and `csv` axes only**: required there (missing is refused with a fix message), refused on a `cst` axis | Output-shaft rad/s², > 0 (the same joint frame as the other limits). The deceleration a requested stop brings the commands to rest at. The deceleration is applied on the host; PLEM does not write 0x6084 or 0x6085 (`startup_sdo` sets the drive's). Write no more than the drive's 0x6085 (§4.10) | `AxisSafety::acceleration_rad_s2` → `DriveLoopConfig::Drive::stop_decelerations_rad_s2` → the requested stop (§4.10) | `csp`, `csv`: finite and positive; `cst`: 0 (`validate_drive_model_spec`; the file layer refuses a missing key, a value of 0 or less and the key on a `cst` axis first). Whether the axis really stops at it = hardware: the bench's `stop-decel` item checks only that the stop is, on average, no sharper than 1.1 × this value; on the A6B example (95 rad/s², no load) it measured about 33 to 43 rad/s² ([`hardware-evidence.md`](hardware-evidence.md)) |
+| Torque limit | `limits.torque_nm: {min, max}`, **`cst` axes only**: required on a `cst` axis, refused by the loader on a `csp` or `csv` axis | Output-shaft Nm, **min < 0 < max required** (a clamp that cannot carry 0 Nm would distort a stop command). A host-side clamp; PLEM does not write 0x6072 (Max torque) | the clamp of `ServoInfo::min/max_torque_nm` (`DeviceServo::set_target_torque`); on a `cst` axis `AxisSafety::torque_min/max_nm` is carried, so a default has no way in. A `csp` or `csv` axis sends no torque command, so it has no clamp: the drive's own loop produces its torque, bounded by the drive's 0x6072 (value spec 0/0, carried as the widest finite band, `MotionLimit::effort_limit` = +inf) | `cst`: finite, min < 0 < max; otherwise 0/0 (`validate_drive_model_spec`). Physical plausibility = the bench |
 
 A position limit stop is not released while the axis is outside the limit.
 
@@ -560,7 +565,7 @@ warning only, §4.9). For an A6B axis without position limits the entries would 
   stream at 10 rad/s was). A 0x60FE output brake, an external brake or no brake is not supported, and nothing detects
   one (neither the loader nor the bench sees the brake type). Do not use such a drive.
 - **Communication loss = protective stop.** The WKC watchdog (5 ms of sustained working-counter mismatch,
-  `EtherCATController::kWkcLossThresholdNs`) and command freshness 50 ms
+  `DriveLoop::kWkcLossThresholdNs`) and command freshness 50 ms
   (`plem::drive::kCommandStaleTimeoutNs`; on a bus with a `cst` axis armed **after
   the first host write**, on a bus without one armed on the first host write after the release and at rest while
   motion is off or a requested stop runs; §4.2b "Release hold") → external protective stop → neutral commands on
@@ -605,13 +610,13 @@ warning only, §4.9). For an A6B axis without position limits the entries would 
 
 ### 4.6 `fault_reset` — one setting for the model
 
-The policy and pacing are set once for the whole controller (`controller.cpp`); there is no per-axis form. A bus whose
+The policy and pacing are set once for the whole loop (`drive_loop.cpp`); there is no per-axis form. A bus whose
 drives need different pacing is not supported.
 
 | Policy | `pacing` | Rules (source of truth: `validate_fault_reset`) |
 |---|---|---|
 | `none` | not written | declared pacing is refused by the file layer (`pacing: null` too: a null in a mapping place) |
-| `bounded_auto_reset` | `{ interval_ms, max_attempts }` required (a missing `pacing` is refused by the file layer) | `interval_ms > 0` (uint32), `1 <= max_attempts <= 10000` (a count limit, not a wall-clock limit and not a promise that that many attempts are safe); `validate_fault_reset` (`brake_logic.hpp`, value gate). `interval_ms` must also be expressible as a cycle count at the bus period (§5, a setter predicate after bus initialize). Both checks apply |
+| `bounded_auto_reset` | `{ interval_ms, max_attempts }` required (a missing `pacing` is refused by the file layer) | `interval_ms > 0` (uint32), `1 <= max_attempts <= 10000` (a count limit, not a wall-clock limit and not a promise that that many attempts are safe); `validate_fault_reset` (`brake_logic.hpp`, value gate). `interval_ms` must also be expressible as a cycle count at the bus period (§5, checked when the `DriveLoop` is constructed, after bus `configure()`). Both checks apply |
 
 **`pulse_ms`** (required, 0..1000, file layer) is the **minimum time** (ms) controlword bit 7 stays high for one fault
 reset. It applies to every reset (manual and automatic) whatever the policy.
@@ -658,6 +663,12 @@ reset. It applies to every reset (manual and automatic) whatever the policy.
   - Undeclared physical channels and vendor extension objects are not classified: they are accepted, and
     their effect is the declarer's responsibility. Structural validation does not promise to judge the
     physical effect of an arbitrary vendor object.
+- **The CiA 402 digital outputs are refused on every channel.** An entry naming 0x60FE (0x60FE, 0x68FE, …
+  0x98FE, any subindex) is refused at bus `configure()` Step 0 (`validate_bus_configuration`, also run by
+  `plem drive check`): a drive may couple a brake output to these outputs, and a write can release that brake
+  while the drive is not enabled. The same object mapped in an **output** PDO of the slave's layout (declared or
+  scanned) is refused by `validate_pdo_mapping`; mapped in an input PDO (read back) it is accepted. A brake driven
+  through the digital outputs is not supported.
 - **Side effects before approval.** Startup writes are scheduled for PREOP→SAFEOP, so they change the
   hardware state before the motion mode is entered.
   - Scheduling belongs to assembly. `DriveHost::create` passes the value-gated list to the bus; the bus
@@ -725,19 +736,21 @@ the key out).
 - **Width and value** follow §4.7: `size` 1, 2 or 4 bytes; `value` is the unsigned bit pattern of that width
   (a negative value is written as its two's complement in hex); the width is never inferred from the value.
   The bus compares the answer's bytes, read little-endian at `size` width, with `value`.
-- **Refused only when malformed.** Everything is judged from the file alone:
+- **Refused only when malformed or naming the digital outputs.** Everything is judged from the file alone:
   1. a `size` other than 1, 2 or 4, a value that does not fit it, or more than 16 values per slave (file
      layer for the count and the integer ranges, value gate for size × value);
   2. the same `(index, subindex)` twice in one slave: two expected values contradict each other (value gate);
   3. an address this slave's `startup_sdo` writes: the drive holds that write in RAM until the next power
      cycle, so reading it proves nothing and the file would have two sources for one fact. **An object moved
      to `startup_sdo` leaves `stored_sdo`** (value gate);
-  4. a list on a slave past the slave count (value gate, for a spec assembled in C++).
+  4. a list on a slave past the slave count (value gate, for a spec assembled in C++);
+  5. the CiA 402 digital outputs (0x60FE on any channel, any subindex), refused at Step 0 as in `startup_sdo`
+     (§4.7): a mismatch WARN would print a download command for them.
 
   There is no static refusal of command, limit or mapping objects: what is exchanged every cycle is known
   only to the bus (the materialized layout, declared or scanned). Addresses are absolute (§4.3).
-- **When it is read.** `DriveHost::create` hands the lists to the bus (`EtherCATBus::set_stored_sdos`). The
-  bus reads them in `initialize()` Step 3.6, after the identity check (§6), before any PDO or SDO
+- **When it is read.** `DriveHost::create` hands the lists to the bus (`Master::Setup::stored_sdos`). The
+  bus reads them in `configure()` Step 3.6, after the identity check (§6), before any PDO or SDO
   configuration and before master activation: one blocking `ecrt_master_sdo_upload` per value.
 - **Not read, with one WARN each** (not a refusal, no upload):
   - an object mapped in an **output** sync manager of the slave's actual layout (declared or scanned): the
@@ -793,7 +806,7 @@ the key out).
 interface's deactivation → `DriveHost::stop`) are `DriveHost::ramp_stop`: the core decelerates the moving axes first, then switches motion off and
 engages the brakes (the sequence of an IEC 60204-1 stop category 1; it is not a safety-rated function). Source of
 truth: `decide_ramp_stop` and `stop_velocity_step` in `drive_safety.hpp`, and
-`EtherCATController::request_ramp_stop` and `run_ramp_stop_cycle` (`controller.cpp`).
+`DriveLoop::request_ramp_stop` and `run_ramp_stop_cycle` (`drive_loop.cpp`).
 
 - **When it applies.** Only on a bus without a `cst` axis, with motion live (released). On a bus with any `cst`
   axis, or with nothing released, `ramp_stop` is `disable`: motion goes off at once and the brake engage is posted; a
@@ -853,7 +866,7 @@ truth: `decide_ramp_stop` and `stop_velocity_step` in `drive_safety.hpp`, and
   value spec's `cycle_time_us`; `DriveHost` has no separate knob), so "declared ≠ executed" cannot happen.
 - DC (declared once per slave). The checks of `configure_DC()`: active period ≠ 0, `assign_activate ≠ 0`,
   `sync0_cycle_ns ≠ 0`, and **`sync0_cycle_ns % bus.cycle_time_ns == 0`** (a multiple, not necessarily equal)
-  (`bus.cpp`). `sync0_shift_ns` keeps its int32 sign. PLEM does not check that it is at least 0 or below the
+  (`master.cpp`). `sync0_shift_ns` keeps its int32 sign. PLEM does not check that it is at least 0 or below the
   period; that is for the drive, the master and the bench. `plem drive check` warns on a DC
   slave whose `sync0_shift_ns` is 0 (see below: SYNC0 then fires before that cycle's frame; a negative shift is
   the same phase as period minus it and is not warned).
@@ -880,7 +893,7 @@ truth: `decide_ramp_stop` and `stop_velocity_step` in `drive_safety.hpp`, and
     layer). The bus reserves one U32 startup SDO 0x1C32:02 = `sync0_cycle_ns` **per
     physical slave**, written at PREOP → SAFEOP. It comes from the same field that programs SYNC0 (0x09A0), so
     the two requests cannot disagree (this does not show the hardware kept both). 0x1C32:01 and 0x1C33 are not
-    written. A refused reservation (`ecrt_slave_config_sdo32` < 0) fails `initialize()`; an abort on the wire
+    written. A refused reservation (`ecrt_slave_config_sdo32` < 0) fails `configure()`; an abort on the wire
     stops that slave before SAFEOP while `ecrt_master_activate()` has already returned success (IgH 1.6.13);
     the release gate below keeps it from being released. The key enters the digest only when true (§7). Axes
     of one slave that disagree on DC (`assign_activate`, SYNC0 cycle, shift, `write_cycle_time`) are refused by
@@ -925,12 +938,12 @@ truth: `decide_ramp_stop` and `stop_velocity_step` in `drive_safety.hpp`, and
   most in a 10-minute run) came about every 110 s and decayed within 10–30 s, with no lost cycle or drive fault; the
   cause is not known ([`docs/hardware-evidence.md`](hardware-evidence.md)). PLEM has no gate that waits for settling (motion started inside the settling window ran without
   an alarm there; that does not show settling never matters).
-- Reference clock = the servo slave with the **lowest ring position** (`bus.cpp`): the first DC slave the
+- Reference clock = the servo slave with the **lowest ring position** (`master.cpp`): the first DC slave the
   frame meets on the bus. IgH compensates propagation delay only downstream of the reference clock, and
   slaves ahead of it would be written before the reference time is read. File order does not matter. There is no separate key.
 - Pacing and period: `ceil(interval_ms · 10⁶ / cycle_time_ns) <= UINT32_MAX` must hold (the same rule as the
-  setter's division predicate: `interval_ms = UINT32_MAX` with `cycle_time_ns = 200000` is expressible on
-  each side but overflows the cycle count). Judged after bus initialize. The µs→ns conversion is done in a
+  `DriveLoop` constructor's division check: `interval_ms = UINT32_MAX` with `cycle_time_ns = 200000` is expressible on
+  each side but overflows the cycle count). Judged after bus `configure()`. The µs→ns conversion is done in a
   wide enough integer.
 
 ## 6. Approval record — in the file, bound by a semantic hash
@@ -971,7 +984,7 @@ approval:
     A drive that returns a longer string can only be recorded with `null` there.
   - `pdo_mapping_digest`: exactly `sha256:` + 64 lower-case hex digits, or `null`. It is the SHA-256 of a
     scanned slave's mapping text (the §4.1 form, `format_pdo_mapping`), **copied** from the bus's
-    `~/info` (`plem_drive_msgs/DriveInfo`, `pdo_mapping_digest`) on the bench start, the same value as the bus
+    `~/info` (`plem_msgs/DriveInfo`, `pdo_mapping_digest`) on the bench start, the same value as the bus
     INFO line `using the scanned PDO mapping — … sha256:…` (the runner and the tool do not recompute it).
   - `null` = "this drive does not give that value; do not compare". Values are compared **as declared**, and
     0 is a value.
@@ -1018,7 +1031,7 @@ approval:
   - If every slave has a non-zero serial number, the scope is `unit`. Version 1 has no alternative unit evidence
     (vendor objects).
 - **Online check at startup.** The record's `slaves` go to `DriveModelSpec::expected_identity` →
-  `DriveHost::create` → `EtherCATBus::set_expected_slave_identity` → a separate step of `initialize()` (after
+  `DriveHost::create` → `Master::Setup::expected_identity` → a separate step of `configure()` (after
   the master is acquired, before activation, independent of DC).
   - It reads the SII serial, SII revision number, 0x1009 and 0x100A and compares **only the declared values**
     exactly.
@@ -1027,7 +1040,7 @@ approval:
     firmware replaced, a unit with a different device profile or variant, a wrong record, an assignment written by another tool, a
     CoE read failure that left SII values, a rescan needed). What to do: check the nameplate, then bench and
     approve again.
-  - Any difference, or a declared value that cannot be read (for the digest: no scan), fails initialize →
+  - Any difference, or a declared value that cannot be read (for the digest: no scan), fails `configure()` →
     create is refused → `plem drive run`'s hardware interface fails to initialize and nothing starts. Nothing is read when
     nothing is declared (an unapproved file).
 - **`stored_sdo` is not approved.** It is outside the config digest (§4.9, §7): anyone can edit a
@@ -1157,11 +1170,12 @@ is warned too (not bit 13, following error: PLEM does not use it, and a drive ma
 printed with its CiA 301/402 class (current, voltage, temperature, monitoring, device specific …; 0x8611 following
 error). Warnings do not block the approval.
 
-- Its only inputs are the JSON output of `plem drive check --json` (`"format": "plem-drive-check/1"`; another format is
+- Its inputs are the JSON output of `plem drive check --json` (`"format": "plem-drive-check/1"`; another format is
   refused as a release mismatch; `required_bench_items`, `approve_blocker`, `cycle_time_ns`,
   `command_stale_timeout_ns`, `fault_reset_policy`, `axes`, `slaves`) and the bus's topics (`<ns>/joint_states`
-  from the joint state broadcaster, matched to the file's axes by name, `<ns>/plem_drive/status`, `rt_events` and `info`). It reads neither the YAML
-  nor the bus's log. It does not judge (`approve` decides).
+  from the joint state broadcaster, matched to the file's axes by name, `<ns>/plem_drive/status`, `rt_events` and `info`), the SDO
+  reads before and after the run described above, and the run's own output for the `stop-quiesce` brake lines. It does not read
+  the YAML. It does not judge (`approve` decides).
 - The 0x6061 mode display is not a separate item: the release admission (`release_admissible`) refuses a
   display that differs from the declaration, so `release-oe` shows the mismatch as a FAIL.
 - Releases hold each axis where it rests: the release hold of §4.2b holds a `csp` axis at its position and a `csv`

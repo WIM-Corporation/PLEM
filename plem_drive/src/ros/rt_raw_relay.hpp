@@ -18,7 +18,7 @@
 
 #include <plem/core/result.hpp>
 
-#include <plem_rt_msgs/msg/rt_raw_batch.hpp>
+#include <plem_msgs/msg/rt_raw_batch.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 namespace plem::drive::ros {
@@ -33,13 +33,13 @@ namespace plem::drive::ros {
 
 /// Whether `batch` can be relayed: ok, or an error saying why not. Refused: an array whose length
 /// disagrees with batch_size (per-sample) or batch_size × axis_count (per-joint).
-[[nodiscard]] plem::core::Result<void> relay_refusal(const plem_rt_msgs::msg::RtRawBatch& batch);
+[[nodiscard]] plem::core::Result<void> relay_refusal(const plem_msgs::msg::RtRawBatch& batch);
 
 /// Sample `i` of `batch` as a batch of one, same type and field names:
 /// header.stamp = the sample's RT time (sample_stamp_ns), anchor_monotonic_ns =
 /// its monotonic_ns, every array that sample's values, the rest copied.
 /// Precondition: relay_refusal(batch).is_ok() and i < batch_size.
-[[nodiscard]] plem_rt_msgs::msg::RtRawBatch sample_of(const plem_rt_msgs::msg::RtRawBatch& batch, size_t i);
+[[nodiscard]] plem_msgs::msg::RtRawBatch sample_of(const plem_msgs::msg::RtRawBatch& batch, size_t i);
 
 /// The node: subscribes `rt_raw` and publishes `rt_raw/samples`, both relative to
 /// its namespace (`-r __ns:=/<bus.name>` for a drive bus),
@@ -51,10 +51,10 @@ class RtRawRelay : public rclcpp::Node {
     explicit RtRawRelay(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
 
   private:
-    void on_batch(const plem_rt_msgs::msg::RtRawBatch& batch);
+    void on_batch(const plem_msgs::msg::RtRawBatch& batch);
 
-    rclcpp::Subscription<plem_rt_msgs::msg::RtRawBatch>::SharedPtr sub_;
-    rclcpp::Publisher<plem_rt_msgs::msg::RtRawBatch>::SharedPtr pub_;
+    rclcpp::Subscription<plem_msgs::msg::RtRawBatch>::SharedPtr sub_;
+    rclcpp::Publisher<plem_msgs::msg::RtRawBatch>::SharedPtr pub_;
 };
 
 }  // namespace plem::drive::ros

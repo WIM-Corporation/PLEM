@@ -58,7 +58,7 @@ get_filename_component(ETHERCAT_LIB_DIR "${ETHERCAT_LIB}" DIRECTORY)
 # The EtherCAT bus and its devices, compiled into the library and, against
 # the fake master, into the fake-master test targets.
 set(PLEM_FIELDBUS_BUS_SOURCES
-  src/ethercat/bus.cpp
+  src/ethercat/master.cpp
   src/ethercat/configuration_validation.cpp
   src/ethercat/pdo_layout_validation.cpp
   src/ethercat/pdo_scan.cpp
@@ -70,7 +70,7 @@ set(PLEM_FIELDBUS_BUS_SOURCES
 
 add_library(${PROJECT_NAME} SHARED
   ${PLEM_FIELDBUS_BUS_SOURCES}
-  src/ethercat/controller.cpp
+  src/ethercat/drive_loop.cpp
 )
 # The installed headers are C++20; the exported target says so to its consumers.
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
@@ -123,7 +123,7 @@ ament_export_include_directories(include/${PROJECT_NAME})
 # Testing
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  find_package(spdlog REQUIRED)  # test_ethercat_bus_configuration_fake_master captures log lines
+  find_package(spdlog REQUIRED)  # test_master_configuration_fake_master captures log lines
 
   # Test-support headers (fake master controls, probes, fixtures): header-only,
   # dev-only surface. Installed beside the library's headers
@@ -166,10 +166,10 @@ if(BUILD_TESTING)
 
 
   # EtherCAT controller test (test/include/ include root)
-  ament_add_gtest(${PROJECT_NAME}_test_ethercat_controller test/test_ethercat_controller.cpp)
-  target_include_directories(${PROJECT_NAME}_test_ethercat_controller PRIVATE
+  ament_add_gtest(${PROJECT_NAME}_test_drive_loop test/test_drive_loop.cpp)
+  target_include_directories(${PROJECT_NAME}_test_drive_loop PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/test/include)
-  target_link_libraries(${PROJECT_NAME}_test_ethercat_controller ${PROJECT_NAME})
+  target_link_libraries(${PROJECT_NAME}_test_drive_loop ${PROJECT_NAME} ${PROJECT_NAME}_fake_master)
 
   # Fake-master kit: the ecrt fake (FakeEcrt, <plem/fieldbus/test/fake_ecrt.hpp>)
   # as a static library, installed and exported only here (BUILD_TESTING) so
@@ -177,7 +177,12 @@ if(BUILD_TESTING)
   # controller sources: a consumer links the shared ${PROJECT_NAME} as usual
   # (a downstream package's tests do) and the executable's ecrt_* definitions
   # take precedence over libethercat's; a static copy of the bus would put a
-  # second EtherCATBus next to the one in the shared library.
+  # second Master next to the one in the shared library.
+  # Linked whole-archive: a test that never names FakeEcrt or ecrt_* itself
+  # (it drives the shared bus only) would otherwise leave the archive member
+  # out, and the shared library's ecrt_* calls would reach the real master.
+  # One LINKER: token so option de-duplication cannot split the pair; CMake
+  # 3.22 (Humble) predates $<LINK_LIBRARY:WHOLE_ARCHIVE,...>.
   add_library(${PROJECT_NAME}_fake_master STATIC test/fakes/fake_ecrt.cpp)
   target_include_directories(${PROJECT_NAME}_fake_master
     PUBLIC
@@ -190,6 +195,9 @@ if(BUILD_TESTING)
   # (plem/core/units.hpp).
   target_link_libraries(${PROJECT_NAME}_fake_master PRIVATE fmt::fmt plem_core::plem_core)
   target_compile_features(${PROJECT_NAME}_fake_master PUBLIC cxx_std_20)
+  target_link_options(${PROJECT_NAME}_fake_master INTERFACE
+    "$<BUILD_INTERFACE:LINKER:--whole-archive,$<TARGET_FILE:${PROJECT_NAME}_fake_master>,--no-whole-archive>"
+    "$<INSTALL_INTERFACE:LINKER:--whole-archive,$<INSTALL_PREFIX>/lib/lib${PROJECT_NAME}_fake_master.a,--no-whole-archive>")
   # In a BUILD_TESTING build the exported fake joins plem_fieldbus's targets:
   # consumers link it by name from test targets only, never through
   # ament_target_dependencies on a non-test target.
@@ -199,55 +207,55 @@ if(BUILD_TESTING)
 
   # Fake-master seam test (hermetic bring-up / DC contract pinning).
   # Compiles the bus/device sources directly and links the fake-master kit
-  # instead of libethercat, so EtherCATBus::initialize() runs without
+  # instead of libethercat, so Master::configure() runs without
   # hardware and the exact ecrt call sequence is assertable (config_dc before
   # activate, send-interval derivation, DC-disabled adds no ecrt calls).
   # Deliberately not linked against ${PROJECT_NAME}: this target compiles
   # the bus itself (package-private src/ seam).
-  ament_add_gtest(${PROJECT_NAME}_test_ethercat_bus_fake_master
-    test/test_ethercat_bus_fake_master.cpp
-    test/test_ethercat_bus_configuration_fake_master.cpp
-    test/test_ethercat_bus_scanned_fake_master.cpp
+  ament_add_gtest(${PROJECT_NAME}_test_master_fake_master
+    test/test_master_fake_master.cpp
+    test/test_master_configuration_fake_master.cpp
+    test/test_master_scanned_fake_master.cpp
     test/test_pdo_scan_fake_master.cpp
     test/test_servo_device.cpp
-    test/test_ethercat_bus.cpp
+    test/test_master.cpp
     ${PLEM_FIELDBUS_BUS_SOURCES}
   )
-  target_include_directories(${PROJECT_NAME}_test_ethercat_bus_fake_master PRIVATE
+  target_include_directories(${PROJECT_NAME}_test_master_fake_master PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/test
     ${CMAKE_CURRENT_SOURCE_DIR}/test/include  # <plem/fieldbus/test/cia402_connection_fixture.hpp> (consumer half)
     ${CMAKE_CURRENT_SOURCE_DIR}/src      # package-private seam (servo/device.cpp reaches fault_reset_pulse.hpp)
     ${ETHERCAT_INCLUDE_DIR}
   )
-  target_link_libraries(${PROJECT_NAME}_test_ethercat_bus_fake_master
+  target_link_libraries(${PROJECT_NAME}_test_master_fake_master
     ${PROJECT_NAME}_fake_master
     plem_core::plem_core
     fmt::fmt
     spdlog::spdlog
   )
 
-  # Controller RT-loop wiring pins on the fake master:
+  # DriveLoop RT-loop wiring pins on the fake master:
   # compiles the real run_loop against fake_ecrt so the cycle-level brake
   # contract is pinned at device level (ordered PLEM_EMIT trace). The src/
   # include dir exposes the package-private shell headers to this target
   # only (test seam, not an installed surface).
-  ament_add_gtest(${PROJECT_NAME}_test_ethercat_controller_fake_master
-    test/test_ethercat_controller_fake_master.cpp
+  ament_add_gtest(${PROJECT_NAME}_test_drive_loop_fake_master
+    test/test_drive_loop_fake_master.cpp
     test/test_brake_golden_trace_fake_master.cpp
     test/test_drive_safety_fake_master.cpp
     test/test_io_device_hooks_fake_master.cpp
     ${PLEM_FIELDBUS_BUS_SOURCES}
-    src/ethercat/controller.cpp
+    src/ethercat/drive_loop.cpp
   )
-  target_include_directories(${PROJECT_NAME}_test_ethercat_controller_fake_master PRIVATE
+  target_include_directories(${PROJECT_NAME}_test_drive_loop_fake_master PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/test
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/test/include  # <plem/fieldbus/test/single_axis_cst_layout.hpp>
     ${ETHERCAT_INCLUDE_DIR}
   )
-  target_link_libraries(${PROJECT_NAME}_test_ethercat_controller_fake_master
+  target_link_libraries(${PROJECT_NAME}_test_drive_loop_fake_master
     ${PROJECT_NAME}_fake_master
     plem_core::plem_core
     fmt::fmt

@@ -26,16 +26,20 @@ auto& logger = plem::core::Logger::instance();
 
 template <size_t N>
 core::Result<std::unique_ptr<DriveHost<N>>> DriveHost<N>::create(const models::DriveModelSpec<N>& spec,
-                                                                 std::shared_ptr<fieldbus::ethercat::EtherCATBus> bus,
+                                                                 std::shared_ptr<fieldbus::ethercat::Master> bus,
                                                                  const DriveHostParams& params) {
     using Result = core::Result<std::unique_ptr<DriveHost<N>>>;
     try {
         // Value gate first (no side effect), then the graph gate.
-        if (const core::Result<void> prepared = detail::prepare_drive_bus(spec, bus.get()); !prepared) {
+        auto prepared = detail::prepare_drive_bus(spec, bus.get());
+        if (!prepared) {
             return Result::error(prepared.message());
         }
-        if (const core::Result<void> init = bus->initialize(); !init) {
-            return Result::error(detail::drive_host_tag(spec.model_name) + " bus initialize failed: " + init.message());
+        if (const core::Result<void> configured =
+                bus->configure(detail::drive_bus_setup(spec, std::move(prepared).value()));
+            !configured) {
+            return Result::error(detail::drive_host_tag(spec.model_name) +
+                                 " bus configure failed: " + configured.message());
         }
         if (bus->servo_count() != N) {
             return Result::error(detail::drive_host_tag(spec.model_name) + " bus registered " +
@@ -61,12 +65,12 @@ core::Result<std::unique_ptr<DriveHost<N>>> DriveHost<N>::create(const models::D
         }
         host->bus_ = std::move(bus);
         host->flags_ = std::make_shared<core::ControlModeFlags>();
-        host->shared_ = std::make_shared<core::SharedJointData<N>>();
+        host->exchange_ = std::make_shared<core::JointExchange<N>>();
         if (const core::Result<void> monitoring = host->monitoring_.initialize({}); !monitoring) {
             return Result::error(detail::drive_host_tag(spec.model_name) + " monitoring: " + monitoring.message());
         }
 
-        typename fieldbus::ethercat::EtherCATController<N>::Config config;
+        typename fieldbus::ethercat::DriveLoop<N>::Config config;
         config.cycle_time_us = static_cast<int>(spec.cycle_time_us);
         config.policy = core::threading::SchedulingPolicy::FIFO;
         config.rt_priority = params.rt_priority;
@@ -79,17 +83,17 @@ core::Result<std::unique_ptr<DriveHost<N>>> DriveHost<N>::create(const models::D
                             detail::drive_host_tag(spec.model_name));
             }
         }
-        auto& ctrl = host->controller_;
-        ctrl = std::make_unique<fieldbus::ethercat::EtherCATController<N>>(config);
-        ctrl->set_bus(host->bus_);
-        ctrl->set_mode_flags(host->flags_);  // flags are the committed mode word here (no probe)
-        ctrl->set_shared_data(host->shared_);
-        ctrl->set_monitoring_context(&host->monitoring_);
-        ctrl->set_fault_reset_policy(spec.fault_reset, spec.fault_reset_pacing);
         const auto limits = detail::drive_limits(spec);
-        ctrl->set_drive_limits(limits);
         const auto decelerations = detail::drive_stop_decelerations(spec);
-        ctrl->set_drive_stop(decelerations);
+        config.role = fieldbus::ethercat::DriveLoopConfig::Drive{
+            .limits = {limits.begin(), limits.end()},
+            .stop_decelerations_rad_s2 = {decelerations.begin(), decelerations.end()}};
+        config.mode_flags = host->flags_.get();  // flags are the committed mode word here (no probe)
+        config.monitoring_context = &host->monitoring_;
+        config.fault_reset_policy = spec.fault_reset;
+        config.fault_reset_pacing = spec.fault_reset_pacing;
+        auto& ctrl = host->controller_;
+        ctrl = std::make_unique<fieldbus::ethercat::DriveLoop<N>>(config, *host->bus_, host->exchange_);
         ctrl->set_command_stale_timeout_ns(kCommandStaleTimeoutNs);
         logger.info("{} assembled: {} drives on {} slaves, cycle_time_ns {}, sync_mode {}",
                     detail::drive_host_tag(spec.model_name), N, spec.slave_count, uint64_t{spec.cycle_time_us} * 1000,
@@ -97,7 +101,7 @@ core::Result<std::unique_ptr<DriveHost<N>>> DriveHost<N>::create(const models::D
         return Result::ok(std::move(host));
     } catch (const std::exception& e) {
         // The gates report through Result above; anything that still throws
-        // (allocation, the bus, a controller setter refusing what the value gate
+        // (allocation, the bus, the controller refusing a Config or setter value the value gate
         // let through) is reported verbatim.
         return Result::error(e.what());
     }
@@ -290,14 +294,14 @@ bool DriveHost<N>::write(std::span<const double> command, std::span<const double
         }
     }
     cmd.update_ns = sampled_ns;
-    shared_->command.write(cmd);
+    exchange_->command.write(cmd);
     last_write_ns_.store(cmd.update_ns, std::memory_order_release);
     return true;
 }
 
 template <size_t N>
 bool DriveHost<N>::read(State& out) const noexcept {
-    if (!shared_->joint_actual.try_read(out.actual)) {
+    if (!exchange_->joint_actual.try_read(out.actual)) {
         return false;
     }
     // Pending first: the loop settles the brake state, then clears the busy
@@ -317,7 +321,7 @@ bool DriveHost<N>::read(State& out) const noexcept {
 
 template <size_t N>
 void DriveHost<N>::reset() {
-    (void)bus_->reset_all_faults();
+    (void)bus_->request_fault_reset();
     flags_->reset_error.store(true, std::memory_order_release);
 }
 

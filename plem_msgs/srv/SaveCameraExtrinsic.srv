@@ -1,0 +1,20 @@
+# plem_msgs/srv/SaveCameraExtrinsic
+# Persist the most recent CalibrateCameraExtrinsic CANDIDATE (success OR
+# validation_failed — operator-confirmed below-bar save; solver_failed/early
+# errors leave no candidate) as a named record and make it the robot's active
+# camera extrinsic. The server still refuses non-finite or beyond-sanity-ceiling
+# residuals — confirming cannot override absolute garbage.
+#
+# A separate confirm step: the operator reviews the action Result (transform +
+# validation report) first, then saves. The candidate is held until it is saved
+# (a successful save commits and clears it) or the next calibration goal starts.
+
+string record_name           # "" -> auto "{camera_model}-{mount-slug}-vN" (mount is slugified; next free N)
+string mount                 # record label (bracket/assembly); "" -> the server fills today's local date (YYYY-MM-DD)
+
+---
+bool success
+string error_code            # machine-readable failure class; "" on success
+string message               # human-readable what/why/how-to-fix
+string record_path           # absolute path of the written record ("" if not written)
+string ref                   # slug of the record now active ("" if it could not be made active)

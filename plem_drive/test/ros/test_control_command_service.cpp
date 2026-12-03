@@ -4,7 +4,7 @@
 /// @file test_control_command_service.cpp
 /// @brief Unit tests for ControlCommandService
 ///
-/// Validates that plem_rt_msgs/srv/SetControlCommand request flags are routed to
+/// Validates that plem_msgs/srv/SetControlCommand request flags are routed to
 /// the configured callbacks and that the response aggregates per-flag outcomes
 /// correctly.
 ///
@@ -31,7 +31,7 @@
 
 #include <unistd.h>
 
-#include <plem_rt_msgs/srv/set_control_command.hpp>
+#include <plem_msgs/srv/set_control_command.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <plem/core/result.hpp>
@@ -41,7 +41,7 @@
 namespace plem::drive::ros {
 namespace {
 
-using SetControlCommand = plem_rt_msgs::srv::SetControlCommand;
+using SetControlCommand = plem_msgs::srv::SetControlCommand;
 
 /// @brief Test double for the command callbacks: records the calls in order
 ///        and can be told to fail or to throw.

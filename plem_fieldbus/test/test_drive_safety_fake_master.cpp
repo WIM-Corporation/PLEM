@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// @file test_drive_safety_fake_master.cpp
-/// @brief Drive-layer RT loop on the fake master: EtherCATController<1> with
+/// @brief Drive-layer RT loop on the fake master: DriveLoop<1> with
 /// declared drive limits: the torque gate at the apply point, the limit →
 /// INTERNAL P-STOP step, the reset consumption and the freshness interplay.
-/// Same seam as test_ethercat_controller_fake_master.cpp (real run_loop
+/// Same seam as test_drive_loop_fake_master.cpp (real run_loop
 /// against fake_ecrt, SCHED_OTHER).
 
 #include <gtest/gtest.h>
@@ -28,17 +28,18 @@
 #include <plem/core/monitoring/monitoring_context.hpp>
 #include <plem/core/monitoring/rt_sample.hpp>
 #include <plem/core/types/control_mode_flags.hpp>
+#include <plem/core/types/joint_exchange.hpp>
 #include <plem/core/types/motion_limit.hpp>
-#include <plem/core/types/shared_joint_data.hpp>
 #include <plem/core/units.hpp>
 
 #include "device_servo_test_access.hpp"
 #include "fake_master_fixture.hpp"
 #include "plem/fieldbus/cia402_profile.hpp"
-#include "plem/fieldbus/ethercat/bus.hpp"
-#include "plem/fieldbus/ethercat/controller.hpp"
+#include "plem/fieldbus/ethercat/drive_loop.hpp"
 #include "plem/fieldbus/ethercat/drive_safety.hpp"
+#include "plem/fieldbus/ethercat/master.hpp"
 #include "plem/fieldbus/ethercat/utils/servo_conversions.hpp"
+#include "plem/fieldbus/test/ethercat_test_probes.hpp"
 #include "plem/fieldbus/test/fake_ecrt.hpp"
 #include "plem/fieldbus/test/single_axis_cst_layout.hpp"
 
@@ -47,8 +48,8 @@ namespace {
 using plem::core::ControlModeFlags;
 using plem::core::ProtectiveStopSource;
 using plem::core::units::Pulse;
-using plem::fieldbus::ethercat::EtherCATBus;
-using plem::fieldbus::ethercat::EtherCATController;
+using plem::fieldbus::ethercat::DriveLoop;
+using plem::fieldbus::ethercat::Master;
 using plem::fieldbus::ethercat::ServoInfo;
 using plem::fieldbus::test::FakeEcrt;
 
@@ -174,13 +175,18 @@ size_t limit_stops(plem::core::monitoring::MonitoringContext& ctx, std::vector<E
 
 class DriveSafetyLoopTest : public ::testing::Test {
   protected:
+    /// Hook for a derived fixture: a loop whose host owns limits, reset and gate.
+    virtual bool declares_drive_limits() const {
+        return true;
+    }
+
     void SetUp() override {
         FakeEcrt::reset();
         ASSERT_TRUE(ctx_.initialize().is_ok());
-        bus_ = std::make_shared<EtherCATBus>(0);
-        bus_->set_servo_config({make_servo_info()});
-        bus_->set_cycle_time_ns(1'000'000);
-        const auto init = bus_->initialize();
+        bus_ = std::make_shared<Master>(0);
+        Master::Setup bus_setup{
+            .cycle_time_ns = 1'000'000, .dc_enable = false, .servos = std::vector<ServoInfo>{make_servo_info()}};
+        const auto init = bus_->configure(bus_setup);
         ASSERT_TRUE(init.is_ok()) << init.message();
         pd_ = ecrt_domain_data(nullptr);
         wire_.attach(pd_, [this] { return controller_ && controller_->is_running(); });
@@ -189,16 +195,15 @@ class DriveSafetyLoopTest : public ::testing::Test {
         set_actual_position(0, 0);
 
         flags_ = std::make_shared<ControlModeFlags>();
-        shared_ = std::make_shared<plem::core::SharedJointData<1>>();
+        exchange_ = std::make_shared<plem::core::JointExchange<1>>();
 
-        auto config = plem::fieldbus::test::test_controller_config<1>();
-        controller_ = std::make_unique<EtherCATController<1>>(config);
-        controller_->set_bus(bus_);
-        controller_->set_mode_flags(flags_);
-        controller_->set_shared_data(shared_);
-        controller_->set_monitoring_context(&ctx_);
-        const std::vector<plem::core::MotionLimit> limits{tight_limit()};
-        controller_->set_drive_limits(limits);
+        auto config = plem::fieldbus::test::test_drive_loop_config<1>();
+        if (declares_drive_limits()) {
+            config.role = DriveLoop<1>::Config::Drive{.limits = {tight_limit()}, .stop_decelerations_rad_s2 = {0.0}};
+        }
+        config.mode_flags = flags_.get();
+        config.monitoring_context = &ctx_;
+        controller_ = std::make_unique<plem::fieldbus::test::DriveLoopTestProbe<1>>(config, *bus_, exchange_);
     }
 
     void TearDown() override {
@@ -237,7 +242,7 @@ class DriveSafetyLoopTest : public ::testing::Test {
             plem::core::JointCommand<1> cmd{};
             cmd.value[0] = nm;
             cmd.update_ns = plem::core::now_ns();
-            shared_->command.write(cmd);
+            exchange_->command.write(cmd);
         };
         write();
         streaming_.store(true);
@@ -258,8 +263,8 @@ class DriveSafetyLoopTest : public ::testing::Test {
     /// Waits `n` cycle starts: evidence the loop has run on since this call (scheduling, not memory ordering).
     void wait_cycles(int n = 2) {
         for (int k = 0; k < n; ++k) {
-            const auto t = shared_->last_cycle_ns.load();
-            ASSERT_TRUE(wait_for([&] { return shared_->last_cycle_ns.load() != t; }));
+            const auto t = exchange_->last_cycle_ns.load();
+            ASSERT_TRUE(wait_for([&] { return exchange_->last_cycle_ns.load() != t; }));
         }
     }
 
@@ -269,38 +274,44 @@ class DriveSafetyLoopTest : public ::testing::Test {
     }
 
     plem::core::monitoring::MonitoringContext ctx_;
-    std::shared_ptr<EtherCATBus> bus_;
+    std::shared_ptr<Master> bus_;
     std::shared_ptr<ControlModeFlags> flags_;
-    std::shared_ptr<plem::core::SharedJointData<1>> shared_;
-    std::unique_ptr<EtherCATController<1>> controller_;
+    std::shared_ptr<plem::core::JointExchange<1>> exchange_;
+    std::unique_ptr<plem::fieldbus::test::DriveLoopTestProbe<1>> controller_;
     uint8_t* pd_{nullptr};
     DomainMailbox wire_;
     std::atomic<bool> streaming_{false};
     std::thread streamer_;
 };
 
-TEST_F(DriveSafetyLoopTest, SetterRefusesWrongCountAndARunningLoop) {
-    const std::vector<plem::core::MotionLimit> two{tight_limit(), tight_limit()};
-    EXPECT_THROW(controller_->set_drive_limits(two), std::invalid_argument);
-    start();
-    const std::vector<plem::core::MotionLimit> one{tight_limit()};
-    EXPECT_THROW(controller_->set_drive_limits(one), std::logic_error);
+/// A one-axis loop built with `drive` (the constructor validates it).
+DriveLoop<1> drive_loop(DriveLoop<1>::Config::Drive drive) {
+    auto config = plem::fieldbus::test::test_drive_loop_config<1>();
+    config.role = std::move(drive);
+    static Master master;  // borrowed, never started
+    return DriveLoop<1>{config, master, nullptr};
 }
 
-TEST_F(DriveSafetyLoopTest, SetDriveStopRefusesANegativeOrNonFiniteDeceleration) {
+TEST(DriveLoopDriveConfig, RefusesAWrongCount) {
+    EXPECT_THROW(drive_loop({.limits = {tight_limit(), tight_limit()}, .stop_decelerations_rad_s2 = {0.0}}),
+                 std::invalid_argument);
+    EXPECT_THROW(drive_loop({.limits = {tight_limit()}, .stop_decelerations_rad_s2 = {0.0, 0.0}}),
+                 std::invalid_argument);
+}
+
+TEST(DriveLoopDriveConfig, RefusesANegativeOrNonFiniteDeceleration) {
     for (const double bad : {-1.0, std::nan(""), std::numeric_limits<double>::infinity()}) {
-        const std::vector<double> decelerations{bad};
-        EXPECT_THROW(controller_->set_drive_stop(decelerations), std::invalid_argument) << bad;
+        EXPECT_THROW(drive_loop({.limits = {tight_limit()}, .stop_decelerations_rad_s2 = {bad}}), std::invalid_argument)
+            << bad;
     }
-    const std::vector<double> cst{0.0};  // a cst axis declares no ramp
-    EXPECT_NO_THROW(controller_->set_drive_stop(cst));
+    // a cst axis declares no ramp
+    EXPECT_NO_THROW(drive_loop({.limits = {tight_limit()}, .stop_decelerations_rad_s2 = {0.0}}));
 }
 
-TEST_F(DriveSafetyLoopTest, SetDriveLimitsRefusesNaNInvertedNonPositiveOrInfiniteVelocity) {
+TEST(DriveLoopDriveConfig, RefusesNaNInvertedNonPositiveOrInfiniteVelocity) {
     const double inf = std::numeric_limits<double>::infinity();
     auto refused = [&](plem::core::MotionLimit limit) {
-        const std::vector<plem::core::MotionLimit> limits{limit};
-        EXPECT_THROW(controller_->set_drive_limits(limits), std::invalid_argument);
+        EXPECT_THROW(drive_loop({.limits = {limit}, .stop_decelerations_rad_s2 = {0.0}}), std::invalid_argument);
     };
     refused({.lower_limit = std::nan(""), .upper_limit = 1.0, .velocity_limit = 1.0, .effort_limit = 5.0});
     refused({.lower_limit = 1.0, .upper_limit = -1.0, .velocity_limit = 1.0, .effort_limit = 5.0});
@@ -309,15 +320,46 @@ TEST_F(DriveSafetyLoopTest, SetDriveLimitsRefusesNaNInvertedNonPositiveOrInfinit
     refused({.lower_limit = -1.0, .upper_limit = 1.0, .velocity_limit = inf, .effort_limit = 5.0});
     refused({.lower_limit = -1.0, .upper_limit = 1.0, .velocity_limit = 1.0, .effort_limit = std::nan("")});
     // An endless axis's ±inf position pair and a csp or csv axis's infinite effort stay valid.
-    const std::vector<plem::core::MotionLimit> endless{
-        {.lower_limit = -inf, .upper_limit = inf, .velocity_limit = 1.0, .effort_limit = inf}};
-    EXPECT_NO_THROW(controller_->set_drive_limits(endless));
+    EXPECT_NO_THROW(
+        drive_loop({.limits = {{.lower_limit = -inf, .upper_limit = inf, .velocity_limit = 1.0, .effort_limit = inf}},
+                    .stop_decelerations_rad_s2 = {0.0}}));
+}
+
+/// A one-axis loop in the command role with `limits` (the constructor validates them).
+DriveLoop<1> command_loop(std::vector<plem::core::MotionLimit> limits) {
+    auto config = plem::fieldbus::test::test_drive_loop_config<1>();
+    config.role = DriveLoop<1>::Config::Command{.limits = std::move(limits)};
+    static Master master;  // borrowed, never started
+    return DriveLoop<1>{config, master, nullptr};
+}
+
+// Config::Command's limits follow Config::Drive's rules: one per axis, each valid.
+TEST(DriveLoopCommandConfig, RefusesAWrongCountOrAnInvalidLimit) {
+    const double inf = std::numeric_limits<double>::infinity();
+    EXPECT_THROW(command_loop({}), std::invalid_argument);
+    try {
+        command_loop({tight_limit(), tight_limit()});
+        ADD_FAILURE() << "two limits for one axis";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string(e.what()).find("Config::Command"), std::string::npos) << e.what();
+    }
+    for (const plem::core::MotionLimit bad :
+         {plem::core::MotionLimit{
+              .lower_limit = std::nan(""), .upper_limit = 1.0, .velocity_limit = 1.0, .effort_limit = 5.0},
+          plem::core::MotionLimit{.lower_limit = 1.0, .upper_limit = -1.0, .velocity_limit = 1.0, .effort_limit = 5.0},
+          plem::core::MotionLimit{.lower_limit = -1.0, .upper_limit = 1.0, .velocity_limit = 0.0, .effort_limit = 5.0},
+          plem::core::MotionLimit{.lower_limit = -1.0, .upper_limit = 1.0, .velocity_limit = inf, .effort_limit = 5.0},
+          plem::core::MotionLimit{
+              .lower_limit = -1.0, .upper_limit = 1.0, .velocity_limit = 1.0, .effort_limit = std::nan("")}}) {
+        EXPECT_THROW(command_loop({bad}), std::invalid_argument);
+    }
+    EXPECT_NO_THROW(command_loop({tight_limit()}));
+    EXPECT_NO_THROW(
+        command_loop({{.lower_limit = -inf, .upper_limit = inf, .velocity_limit = 1.0, .effort_limit = inf}}));
 }
 
 TEST_F(DriveSafetyLoopTest, ACstBusStartsWithAZeroStopDeceleration) {
-    const std::vector<double> cst{0.0};  // the drive layer's value on a cst axis
-    controller_->set_drive_stop(cst);
-    start();
+    start();  // the fixture's Drive declares 0, the drive layer's value on a cst axis
 }
 
 TEST_F(DriveSafetyLoopTest, StatuswordMirrorFollowsTheWire) {
@@ -333,7 +375,7 @@ TEST_F(DriveSafetyLoopTest, GateHoldsZeroInTheSwitchedOnPrimingWindow) {
     flags_->motion_enabled.store(true);
     stream_torque(1.0);
     start();
-    ASSERT_TRUE(wait_for([&] { return shared_->last_cycle_ns.load() != 0; }));
+    ASSERT_TRUE(wait_for([&] { return exchange_->last_cycle_ns.load() != 0; }));
     wait_cycles(50);
     EXPECT_EQ(target_torque_on_wire(), 0);
     // Now OE: all_drives_enabled → the same command reaches the wire.
@@ -470,6 +512,47 @@ TEST_F(DriveSafetyLoopTest, StaleHostTripsExternalAndResetClearsOnlyOnceFresh) {
     EXPECT_TRUE(wait_for([&] { return target_torque_on_wire() != 0; }));
 }
 
+// Without Config::Drive the loop leaves limits, reset and the torque
+// gate to its higher-layer host: it neither consumes the
+// operator reset nor gates the cst command it passes through.
+class LimitlessCstLoopTest : public DriveSafetyLoopTest {
+  protected:
+    bool declares_drive_limits() const override {
+        return false;
+    }
+};
+
+TEST_F(LimitlessCstLoopTest, ALoopWithoutDriveLimitsLeavesTheResetForTheHost) {
+    // Within the fixture's limits: a safety step that ran would clear this latch.
+    flags_->set_protective_stop(ProtectiveStopSource::INTERNAL);
+    flags_->reset_error.store(true);
+    start();
+    ASSERT_TRUE(wait_for([&] { return exchange_->last_cycle_ns.load() != 0; }));
+    wait_cycles(50);
+    EXPECT_TRUE(flags_->reset_error.load()) << "the reset is the host's to consume";
+    EXPECT_TRUE(flags_->is_internal_protective_stop()) << "the host's INTERNAL latch is the host's to clear";
+}
+
+TEST_F(LimitlessCstLoopTest, ALoopWithoutDriveLimitsPassesTorqueUnderAProtectiveStop) {
+    // A host's recovery torque under its own protective stop relies on this pass-through.
+    set_status(kOperationEnabled);
+    stream_torque(1.0);
+    start();
+    ASSERT_TRUE(wait_for([&] { return target_torque_on_wire() != 0; }));
+    const int16_t before = target_torque_on_wire();
+    flags_->set_protective_stop(ProtectiveStopSource::INTERNAL);
+    wait_cycles(30);
+    // A new command under the stop still reaches the wire: passed through, not a held word.
+    stop_streaming();
+    stream_torque(2.0);
+    EXPECT_TRUE(wait_for([&] {
+        const int16_t now = target_torque_on_wire();
+        return now != 0 && now != before;
+    })) << "no drive-layer gate without declared limits (wire "
+        << target_torque_on_wire() << ")";
+    EXPECT_TRUE(flags_->is_protective_stop_active());
+}
+
 }  // namespace
 
 // CSP/CSV command stage
@@ -510,6 +593,7 @@ class DriveCommandLoopTest : public ::testing::Test {
         auto first = make_servo_info();
         first.modes_of_operation = axis0_mode_;
         auto other = make_servo_info();
+        other.slave_position = 1;
         other.modes_of_operation = mode;
         other.flip = flip;
         other.joint_offset = Pulse(offset);
@@ -517,12 +601,13 @@ class DriveCommandLoopTest : public ::testing::Test {
         if (axis1_profile_) {
             other.cia402_profile = *axis1_profile_;
         }
+        other.position_reads_zero_until_loaded = axis1_reads_zero_until_loaded_;
         offset_ = offset;
         channels_ = other.factors;
-        bus_ = std::make_shared<EtherCATBus>(0);
-        bus_->set_servo_config({first, other});
-        bus_->set_cycle_time_ns(1'000'000);
-        const auto init = bus_->initialize();
+        bus_ = std::make_shared<Master>(0);
+        Master::Setup bus_setup{
+            .cycle_time_ns = 1'000'000, .dc_enable = false, .servos = std::vector<ServoInfo>{first, other}};
+        const auto init = bus_->configure(bus_setup);
         ASSERT_TRUE(init.is_ok()) << init.message();
         pd_ = ecrt_domain_data(nullptr);
         wire_.attach(pd_, [this] { return controller_ && controller_->is_running(); });
@@ -533,22 +618,21 @@ class DriveCommandLoopTest : public ::testing::Test {
         set_actual_position(1, rest_word);
 
         flags_ = std::make_shared<ControlModeFlags>();
-        shared_ = std::make_shared<plem::core::SharedJointData<2>>();
-        auto config = plem::fieldbus::test::test_controller_config<2>();
-        controller_ = std::make_unique<EtherCATController<2>>(config);
-        controller_->set_bus(bus_);
-        controller_->set_mode_flags(flags_);
-        controller_->set_shared_data(shared_);
-        controller_->set_monitoring_context(&ctx_);
-        if (declare_limits_) {
-            const std::vector<plem::core::MotionLimit> limits{tight_limit(), axis1_limit};
-            controller_->set_drive_limits(limits);
+        exchange_ = std::make_shared<plem::core::JointExchange<2>>();
+        auto config = plem::fieldbus::test::test_drive_loop_config<2>();
+        if (command_role_) {
+            config.role = DriveLoop<2>::Config::Command{.limits = {tight_limit(), axis1_limit}};
+        } else if (declare_limits_) {
+            const auto ramp = [](plem::fieldbus::OperationMode m) {
+                return m == plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE ? 0.0 : 2.0;
+            };
+            config.role = DriveLoop<2>::Config::Drive{.limits = {tight_limit(), axis1_limit},
+                                                      .stop_decelerations_rad_s2 = decelerations_.value_or(
+                                                          std::vector<double>{ramp(axis0_mode_), ramp(mode)})};
         }
-        const auto ramp = [](plem::fieldbus::OperationMode m) {
-            return m == plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE ? 0.0 : 2.0;
-        };
-        const std::vector<double> decelerations{ramp(axis0_mode_), ramp(mode)};
-        controller_->set_drive_stop(decelerations);
+        config.mode_flags = flags_.get();
+        config.monitoring_context = &ctx_;
+        controller_ = std::make_unique<plem::fieldbus::test::DriveLoopTestProbe<2>>(config, *bus_, exchange_);
     }
 
     void set_status(uint16_t word) {
@@ -601,7 +685,7 @@ class DriveCommandLoopTest : public ::testing::Test {
             cmd.value[0] = command_[0].load();
             cmd.value[1] = command_[1].load();
             cmd.update_ns = plem::core::now_ns();
-            shared_->command.write(cmd);
+            exchange_->command.write(cmd);
         };
         write();
         streaming_.store(true);
@@ -620,7 +704,7 @@ class DriveCommandLoopTest : public ::testing::Test {
         cmd.value[1] = axis1;
         cmd.rate[1] = axis1_rate;
         cmd.update_ns = plem::core::now_ns();
-        shared_->command.write(cmd);
+        exchange_->command.write(cmd);
     }
     /// Runs `step(cycle)` on the RT thread after every send (cycle 0 = the
     /// first). What it writes into the domain is the next cycle's frame.
@@ -651,8 +735,8 @@ class DriveCommandLoopTest : public ::testing::Test {
     /// Waits `n` cycle starts: evidence the loop has run on since this call (scheduling, not memory ordering).
     void wait_cycles(int n = 2) {
         for (int k = 0; k < n; ++k) {
-            const auto t = shared_->last_cycle_ns.load();
-            ASSERT_TRUE(wait_for([&] { return shared_->last_cycle_ns.load() != t; }));
+            const auto t = exchange_->last_cycle_ns.load();
+            ASSERT_TRUE(wait_for([&] { return exchange_->last_cycle_ns.load() != t; }));
         }
     }
 
@@ -691,13 +775,16 @@ class DriveCommandLoopTest : public ::testing::Test {
     }
 
     plem::fieldbus::OperationMode axis0_mode_ = plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE;
-    bool declare_limits_ = true;  // false: build() skips set_drive_limits()
+    bool declare_limits_ = true;                        // false: build() declares no Config::Drive
+    bool command_role_ = false;                         // true: build() declares Config::Command instead
+    std::optional<std::vector<double>> decelerations_;  // build()'s Drive decelerations; unset: 2 rad/s² off cst
     std::optional<plem::fieldbus::Cia402TransitionProfile> axis1_profile_;
+    bool axis1_reads_zero_until_loaded_ = false;  // ServoInfo::position_reads_zero_until_loaded on axis 1
     plem::core::monitoring::MonitoringContext ctx_;
-    std::shared_ptr<EtherCATBus> bus_;
+    std::shared_ptr<Master> bus_;
     std::shared_ptr<ControlModeFlags> flags_;
-    std::shared_ptr<plem::core::SharedJointData<2>> shared_;
-    std::unique_ptr<EtherCATController<2>> controller_;
+    std::shared_ptr<plem::core::JointExchange<2>> exchange_;
+    std::unique_ptr<plem::fieldbus::test::DriveLoopTestProbe<2>> controller_;
     plem::fieldbus::ethercat::AxisFactors channels_{};
     int32_t offset_{0};
     uint8_t* pd_{nullptr};
@@ -720,7 +807,8 @@ TEST_F(DriveCommandLoopTest, StartRefusesACspOrCsvAxisWithoutDeclaredLimits) {
         ASSERT_FALSE(r.is_ok());
         EXPECT_NE(r.message().find("axes[1] is a csp or csv axis but no drive limits are declared"), std::string::npos)
             << r.message();
-        EXPECT_NE(r.message().find("set_drive_limits()"), std::string::npos) << r.message();
+        EXPECT_NE(r.message().find("Config::Drive"), std::string::npos) << r.message();
+        EXPECT_NE(r.message().find("Config::Command"), std::string::npos) << r.message();
         EXPECT_FALSE(controller_->is_running());
     }
 }
@@ -743,9 +831,8 @@ TEST_F(DriveCommandLoopTest, SetBrakeSetupRefusesAMaskOutsideThePartition) {
 // A command violation names its axis and cause; the other axis, within
 // its checks, is not named.
 TEST_F(DriveCommandLoopTest, StartRefusesACspOrCsvAxisWithoutAStopDeceleration) {
+    decelerations_ = std::vector<double>{0.0, 0.0};  // axis 0 is cst; axis 1 csp has no ramp
     build(plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION);
-    const std::vector<double> no_ramp{0.0, 0.0};  // axis 0 is cst; axis 1 csp has no ramp
-    controller_->set_drive_stop(no_ramp);
     const auto r = controller_->start();
     ASSERT_FALSE(r);
     EXPECT_NE(r.message().find("axes[1]"), std::string::npos) << r.message();
@@ -862,7 +949,7 @@ TEST_F(DriveCommandLoopTest, CspHoldsTheRawMirrorUntilEveryDriveIsEnabledThenFol
     flags_->motion_enabled.store(true);
     stream(1.0, target);
     start();
-    ASSERT_TRUE(wait_for([&] { return shared_->last_cycle_ns.load() != 0; }));
+    ASSERT_TRUE(wait_for([&] { return exchange_->last_cycle_ns.load() != 0; }));
     wait_cycles(30);
     EXPECT_EQ(position_word(1), kRestWord) << "SWITCHED_ON: the gate is closed — the raw mirror, not the command";
     EXPECT_EQ(torque_word(0), 0);
@@ -1145,7 +1232,7 @@ TEST_F(DriveCommandLoopTest, AnEndlessCstAxisIsContinuousAcrossTheWordWrap) {
     const double expected = plem::fieldbus::ethercat::endless_count_to_angle(-(int64_t{kMax} + 11), channels_.position);
     EXPECT_TRUE(wait_for([&] {
         plem::core::JointActualValues<2> actual{};
-        return shared_->joint_actual.read(actual) && actual.states[1].position_actual_value == expected;
+        return exchange_->joint_actual.read(actual) && actual.states[1].position_actual_value == expected;
     })) << "21 counts on, not a 2^32 jump";
     EXPECT_FALSE(flags_->is_protective_stop_active());
 }
@@ -1222,6 +1309,67 @@ TEST_F(DriveCommandLoopTest, AnEndlessCspHoldOnAnIncompleteFrameKeepsTheObserved
     EXPECT_LE(trace->widest.load(), travel_counts) << "no wire step past one cycle's travel";
     EXPECT_EQ(count(EventType::LIMIT_STOP), 0u);
     EXPECT_FALSE(flags_->is_protective_stop_active());
+}
+
+// A drive that reads 0x6064 as 0 until it has loaded its position
+// (ServoInfo::position_reads_zero_until_loaded) carries no position in a frame
+// reading 0, so the published position holds the last one while it reads 0 (a
+// drive rebooting mid-run reads 0 for about half a second). Only the position
+// holds: the velocity follows the wire, and an undeclared axis publishes its 0.
+// Every sample is recorded on the RT thread, so a single 0 cannot slip past.
+TEST_F(DriveCommandLoopTest, ADriveReadingZeroUntilLoadedHoldsItsPublishedPositionWhileItReadsZero) {
+    constexpr int kFrames = 16;
+    constexpr int32_t kLastWord = kRestWord + 500;
+    constexpr int32_t kMovedWord = kRestWord + 1000;
+    axis1_reads_zero_until_loaded_ = true;
+    declare_limits_ = false;
+    build(plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE);
+    struct Trace {
+        std::array<double, kFrames> axis0{};
+        std::array<double, kFrames> axis1{};
+        std::array<double, kFrames> axis1_velocity{};
+    };
+    const auto trace = std::make_shared<Trace>();
+    per_cycle([this, trace](int cycle) {
+        if (cycle >= kFrames) {
+            return;
+        }
+        plem::core::JointActualValues<2> actual{};
+        if (!exchange_->joint_actual.read(actual)) {
+            return;
+        }
+        trace->axis0[cycle] = actual.states[0].position_actual_value;
+        trace->axis1[cycle] = actual.states[1].position_actual_value;
+        trace->axis1_velocity[cycle] = actual.states[1].velocity_actual_value;
+        // What a hook writes is the next frame's.
+        if (cycle == 2) {  // frames 3..5: both axes move off their first word
+            set_actual_position(0, 2000);
+            set_actual_position(1, kLastWord);
+        }
+        if (cycle == 5) {  // frames 6..10: both axes read 0, axis 1 moving
+            set_actual_position(0, 0);
+            set_actual_position(1, 0);
+            set_actual_velocity(1, 500);
+        }
+        if (cycle == 10) {
+            set_actual_position(1, kMovedWord);
+        }
+    });
+    start();
+    wait_cycles(kFrames + 2);
+    controller_->stop();
+    const double rest = rest_rad();
+    const double last = *plem::fieldbus::ethercat::decode_position_word(kLastWord, channels_.position, offset_, true);
+    const double moved = *plem::fieldbus::ethercat::decode_position_word(kMovedWord, channels_.position, offset_, true);
+    EXPECT_EQ(trace->axis1[0], rest) << "the first frame of a drive already loaded is published";
+    for (int frame = 6; frame <= 10; ++frame) {
+        SCOPED_TRACE("frame " + std::to_string(frame));
+        EXPECT_EQ(trace->axis1[frame], last) << "the last position is held while it reads 0";
+    }
+    EXPECT_EQ(trace->axis1[11], moved) << "its first nonzero word is published";
+    EXPECT_NE(trace->axis1_velocity[7], 0.0) << "only the position holds";
+    EXPECT_NE(trace->axis0[4], trace->axis0[1]) << "axis 0 follows its wire";
+    EXPECT_EQ(trace->axis0[7], trace->axis0[1]) << "an undeclared axis publishes its 0";
 }
 
 // Frame validity through the RT loop. At startup the first frames come back
@@ -1540,9 +1688,8 @@ class DriveStopLoopTest : public DriveCommandLoopTest {
     void build_stop_bus(plem::fieldbus::OperationMode axis1_mode = plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION,
                         plem::core::MotionLimit axis1_limit = wide_limit()) {
         axis0_mode_ = plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION;
+        decelerations_ = std::vector<double>{kDecel, kDecel};
         build(axis1_mode, kOffset, kRestWord, axis1_limit);
-        const std::vector<double> decelerations{kDecel, kDecel};
-        controller_->set_drive_stop(decelerations);
     }
     double target_rad(int32_t word) {
         return *plem::fieldbus::ethercat::decode_position_word(word, channels_.position, offset_, true);
@@ -1708,9 +1855,8 @@ TEST_F(DriveStopLoopTest, ACspAxisWithoutTheQuickStopRowIsRefusedAtStart) {
 TEST_F(DriveStopLoopTest, AStopOnABusWithACstAxisEngagesAtOnce) {
     // Axis 0 cst: a torque axis is not ramped by the loop, and the gate is one
     // for the whole bus; the drives' own disable reaction (0x605C) stops it.
+    decelerations_ = std::vector<double>{0.0, kDecel};
     build(plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION);
-    const std::vector<double> decelerations{0.0, kDecel};
-    controller_->set_drive_stop(decelerations);
     flags_->motion_enabled.store(true);
     set_status(kOperationEnabled);
     stream(1.0, rest_rad() + 0.0005);
@@ -1806,7 +1952,7 @@ TEST_F(DriveStopLoopTest, ASampleThatArrivesLateIsAdvancedByItsRate) {
     per_cycle([this, script, from, speed](int cycle) {
         std::lock_guard lock(script->mutex);
         if (script->read_stamp != 0) {
-            const double age = static_cast<double>(shared_->last_cycle_ns.load() - script->read_stamp) * 1e-9;
+            const double age = static_cast<double>(exchange_->last_cycle_ns.load() - script->read_stamp) * 1e-9;
             script->errors.push_back(target_rad(position_word(1)) - (script->read_value + speed * age));
         }
         script->read_value = script->value;
@@ -1829,4 +1975,218 @@ TEST_F(DriveStopLoopTest, ASampleThatArrivesLateIsAdvancedByItsRate) {
         EXPECT_LE(std::abs(script->errors[k]), 2 * count) << "frame " << k;
     }
     EXPECT_FALSE(flags_->is_protective_stop_active()) << "a stop, not the advance, moved the target";
+}
+
+// Config::Command: the host's own control thread owns limits, reset and
+// stopping; the loop checks and applies the csp/csv commands it streams. What
+// the loop finds latches EXTERNAL, never INTERNAL, and it never consumes
+// reset_error.
+
+// A host may clear EXTERNAL at any moment (its reset path is not RT). The
+// probe runs inside the brake step, after the loop re-latched EXTERNAL and
+// before the gate, so this host clears it in exactly that window: only the
+// loop's own undecodable mask keeps the gate shut.
+struct StopClearingProbe {
+    ControlModeFlags* flags = nullptr;
+    std::atomic<bool> clearing{true};
+    static plem::fieldbus::ethercat::CommittedModeSample sample(const void* ctx) noexcept {
+        const auto* self = static_cast<const StopClearingProbe*>(ctx);
+        if (self->clearing.load()) {
+            self->flags->clear_protective_stop(ProtectiveStopSource::EXTERNAL);
+        }
+        return {.motion = true, .protective_stop_recovery = false};
+    }
+};
+
+class CommandRoleLoopTest : public DriveCommandLoopTest {
+  protected:
+    void SetUp() override {
+        command_role_ = true;
+    }
+
+    /// The 2e9-offset bus whose axis 1 word does not decode (saturates to
+    /// ~1700 rad, inside these limits), commanded at that saturated angle.
+    void build_undecodable() {
+        build(plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION, 2'000'000'000, -2'000'000'000,
+              plem::core::MotionLimit{
+                  .lower_limit = -1e4, .upper_limit = 1e4, .velocity_limit = 1.0, .effort_limit = 5.0});
+    }
+    static double saturated_rad() {
+        return plem::fieldbus::ethercat::to_angle(Pulse(std::numeric_limits<int32_t>::max()),
+                                                  make_servo_info().factors.position)
+            .value();
+    }
+
+    StopClearingProbe probe_{};  // a fixture member: outlives the loop, which TearDown stops
+};
+
+TEST_F(CommandRoleLoopTest, ACspStepViolationLatchesExternalAndStillForcesTheEngage) {
+    run_applying_csp(rest_rad() + 0.0005);
+    (void)count(EventType::PROTECTIVE_STOP);
+    // The host clears the stop and disables right after the violating frame:
+    // the one-shot trip must still carry the engage.
+    const auto seen = std::make_shared<std::atomic<bool>>(false);  // owned by the hook
+    const auto internal = std::make_shared<std::atomic<bool>>(false);
+    wire_.on_send([this, seen, internal] {
+        internal->store(internal->load() || flags_->is_internal_protective_stop());
+        if (!seen->load() && flags_->is_external_protective_stop()) {
+            flags_->motion_enabled.store(false);
+            flags_->clear_protective_stop(ProtectiveStopSource::EXTERNAL);
+            seen->store(true);
+        }
+    });
+    retarget(1.0, rest_rad() + 0.0105);  // ten cycles' travel in one
+    ASSERT_TRUE(wait_for([&] { return seen->load(); }));
+    EXPECT_TRUE(wait_for([&] { return count(EventType::PROTECTIVE_STOP) >= 1; })) << "the trip forced the engage";
+    EXPECT_EQ(count(EventType::LIMIT_STOP), 1u) << "named although the host cleared the latch";
+    EXPECT_FALSE(internal->load()) << "the loop never writes INTERNAL in the command role";
+}
+
+TEST_F(CommandRoleLoopTest, ARangeOrEncodingViolationLatchesExternal) {
+    const std::pair<double, LimitStopReason> cases[] = {{1.5, LimitStopReason::CSP_RANGE},
+                                                        {1e6, LimitStopReason::UNENCODABLE}};
+    for (const auto& [target, reason] : cases) {
+        SCOPED_TRACE(target);
+        build(plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION);
+        flags_->motion_enabled.store(true);
+        set_status(kOperationEnabled);
+        stream(1.0, target);
+        start();
+        EXPECT_TRUE(wait_for([&] { return flags_->is_external_protective_stop(); }));
+        EXPECT_FALSE(flags_->is_internal_protective_stop());
+        EXPECT_EQ(position_word(1), kRestWord);
+        std::vector<Event> stops;
+        ASSERT_TRUE(wait_for([&] { return limit_stops(ctx_, stops) >= 1; }));
+        EXPECT_EQ(stops[0].error_code, static_cast<uint16_t>(reason));
+        stop_streaming();
+        controller_->stop();
+    }
+}
+
+// The measured position past its limit is the host's to judge, and so is the
+// operator reset: the loop writes no flag and leaves reset_error standing.
+TEST_F(CommandRoleLoopTest, TheLoopLeavesTheFeedbackLimitsAndTheResetToTheHost) {
+    build(plem::fieldbus::OperationMode::CYCLIC_SYNC_TORQUE);
+    set_actual_position(0, 50'000'000);                           // axis 0 far outside ±0.05 rad
+    flags_->set_protective_stop(ProtectiveStopSource::INTERNAL);  // the host's own stop
+    flags_->reset_error.store(true);
+    start();
+    wait_cycles(50);
+    EXPECT_TRUE(flags_->reset_error.load()) << "not consumed";
+    EXPECT_TRUE(flags_->is_internal_protective_stop()) << "the host's INTERNAL stop is not the loop's to clear";
+    EXPECT_FALSE(flags_->is_external_protective_stop());
+    EXPECT_EQ(count(EventType::LIMIT_STOP), 0u);
+}
+
+TEST_F(CommandRoleLoopTest, AnUndecodableAxisKeepsTheGateShutEvenWithItsStopCleared) {
+    build_undecodable();
+    probe_.flags = flags_.get();
+    controller_->set_committed_mode_probe(&StopClearingProbe::sample, &probe_);
+    flags_->motion_enabled.store(true);
+    set_status(kOperationEnabled);
+    stream(1.0, saturated_rad());  // the step and the limits would pass against the saturated actual
+    const auto opened = std::make_shared<std::atomic<bool>>(false);  // owned by the hook
+    wire_.on_send([this, opened] {
+        if (position_word(1) != -2'000'000'000 || torque_word(0) != 0) {
+            opened->store(true);
+        }
+    });
+    start();
+    std::vector<Event> stops;
+    ASSERT_TRUE(wait_for([&] { return limit_stops(ctx_, stops) >= 1; }));
+    EXPECT_EQ(stops[0].joint_id, 1);
+    EXPECT_EQ(stops[0].error_code, static_cast<uint16_t>(LimitStopReason::UNDECODABLE));
+    wait_cycles(30);
+    EXPECT_FALSE(opened->load()) << "a frame carried a command (0x607A off the raw mirror or CST torque)";
+    EXPECT_EQ(limit_stops(ctx_, stops), 1u) << "named once per onset";
+    probe_.clearing.store(false);
+    EXPECT_TRUE(wait_for([&] { return flags_->is_external_protective_stop(); })) << "re-latched every cycle";
+    EXPECT_FALSE(flags_->is_internal_protective_stop());
+}
+
+// Freedrive recovery admits a release under the stop, so the request reaches
+// the readiness check: the undecodable axis is refused there and named.
+TEST_F(CommandRoleLoopTest, AnUndecodableAxisIsNeverReleasedAndTheRefusalNamesIt) {
+    build_undecodable();
+    start();
+    ASSERT_TRUE(wait_for([&] { return count(EventType::LIMIT_STOP) >= 1; }));    // the onset
+    ASSERT_TRUE(wait_for([&] { return count(EventType::BRAKE_ENGAGE) >= 2; }));  // engage-pending cleared
+    flags_->motion_enabled.store(true);
+    flags_->freedrive_enabled.store(true);
+    ASSERT_TRUE(controller_->request_brake_release());
+    // The onset is named once, so the next LIMIT_STOP is the refusal's.
+    std::vector<Event> refusals;
+    size_t releases = 0;
+    const auto drain = [&] {
+        auto* queue = ctx_.queue<Event>();
+        while (auto* event = queue->front()) {
+            if (event->type == EventType::LIMIT_STOP) {
+                refusals.push_back(*event);
+            }
+            releases += event->type == EventType::BRAKE_RELEASE ? 1 : 0;
+            queue->pop();
+        }
+        return refusals.size();
+    };
+    ASSERT_TRUE(wait_for([&] { return drain() >= 1; }));
+    EXPECT_EQ(refusals[0].joint_id, 1);
+    EXPECT_EQ(refusals[0].error_code, static_cast<uint16_t>(LimitStopReason::UNDECODABLE));
+    wait_cycles(10);
+    (void)drain();
+    EXPECT_EQ(releases, 0u) << "no release started";
+    EXPECT_EQ(controller_->brake_engaged(), 0x03);
+}
+
+// Stream contract: the watch is armed whenever the host has stamped, on a bus
+// without a cst axis too (the drive role rests it while motion is off).
+TEST_F(CommandRoleLoopTest, TheStreamWatchStaysArmedWhileMotionIsOff) {
+    axis0_mode_ = plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION;
+    build(plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION);
+    stream(0.0, rest_rad());
+    start();
+    wait_cycles(5);
+    stop_streaming();
+    EXPECT_TRUE(wait_for([&] { return flags_->is_external_protective_stop(); }));
+    EXPECT_GE(count(EventType::COMMAND_STALE), 1u);
+}
+
+// No release hold: without a host command the gate's neutral target is the
+// raw mirror, following the actual, and a command stamped before
+// open_command_epoch() is applied (the drive role holds and skips it).
+TEST_F(CommandRoleLoopTest, NoReleaseHoldTheMirrorFollowsTheActualAndAnEarlierCommandApplies) {
+    axis0_mode_ = plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION;
+    build(plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION);
+    flags_->motion_enabled.store(true);
+    set_status(kOperationEnabled);
+    start();
+    ASSERT_TRUE(wait_for([&] { return flags_->all_drives_enabled.load(); }));
+    set_actual_position(1, kRestWord - 400);
+    EXPECT_TRUE(wait_for([&] { return position_word(1) == kRestWord - 400; })) << "no hold at the release position";
+    controller_->stop();
+
+    build(plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION);
+    write_command(0.0, rest_rad() + 0.0003);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    flags_->motion_enabled.store(true);
+    set_status(kOperationEnabled);
+    controller_->open_command_epoch();
+    start();
+    EXPECT_TRUE(wait_for([&] { return position_word(1) == position_word_for(rest_rad() + 0.0003); }));
+}
+
+// The loop never ramps a stop in this role, so neither a stop deceleration
+// nor the Quick stop row (transition 11) is a start condition.
+TEST_F(CommandRoleLoopTest, ACspAxisWithoutTheQuickStopRowStarts) {
+    auto profile = plem::fieldbus::kStandardCia402Profile;
+    const auto end = std::remove_if(profile.transitions.begin(), profile.transitions.begin() + profile.transition_count,
+                                    [](const plem::fieldbus::Cia402Transition& t) {
+                                        return t.from == plem::fieldbus::ServoState::OPERATION_ENABLED &&
+                                               t.to == plem::fieldbus::ServoState::QUICK_STOP_ACTIVE;
+                                    });
+    ASSERT_NE(end, profile.transitions.begin() + profile.transition_count) << "the standard table declares the row";
+    profile.transition_count = static_cast<size_t>(end - profile.transitions.begin());
+    axis1_profile_ = profile;
+    build(plem::fieldbus::OperationMode::CYCLIC_SYNC_POSITION);
+    start();
+    EXPECT_TRUE(controller_->is_running());
 }

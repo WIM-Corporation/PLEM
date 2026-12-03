@@ -16,7 +16,7 @@ Library `plem_core` (shared), headers under `include/plem/core/`:
 | `logging/logger.hpp` | Logging on spdlog |
 | `monitoring.hpp`, `monitoring/` | Namespace `plem::core::monitoring`: the RT monitoring API, single-producer, single-consumer queues (with overflow counts) into which the RT thread pushes samples, events and metrics, and from which a publishing thread reads them |
 | `crypto/sha256.hpp` | SHA-256 as a lowercase hex string (libsodium) |
-| `types/` | Shared value types: per-joint targets and actuals (`JointTarget`/`JointActual`), joint commands, motion limits, control mode flags with the protective-stop decision shared by every RT command owner (`control_mode_flags.hpp`), `TriState`, and the shared RT data block (`SharedJointData`, `shared_joint_data.hpp`) |
+| `types/` | Shared value types: per-joint targets and actuals (`JointTarget`/`JointActual`), joint commands, motion limits, control mode flags with the protective-stop decision shared by every RT command owner (`control_mode_flags.hpp`), `TriState`, the shared RT data block (`JointExchange`, `joint_exchange.hpp`), and `ToolWrenchState` (`tool_wrench_state.hpp`), which the drive tier does not use; in this tree only the robot contract `plem_robot_interface` uses it ([`docs/api-scope.md`](../docs/api-scope.md)) |
 | `third_party/rigtorp/SPSCQueue.h` | Erik Rigtorp's single-producer single-consumer queue, MIT license (notice in the file) |
 
 `test/include/plem/core/test/seqlock_data_test_peer.hpp` (`plem::core::test::SeqlockDataTestPeer`) is for tests, not for

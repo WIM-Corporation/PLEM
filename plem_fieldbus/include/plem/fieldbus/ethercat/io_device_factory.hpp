@@ -4,7 +4,7 @@
 /// @file io_device_factory.hpp
 /// @brief IO device factory contract: the only way an IO slave gets a device.
 ///
-/// EtherCATBus::initialize() calls the injected factory once per IOInfo, after
+/// Master::configure() calls the injected factory once per IOInfo, after
 /// the master is acquired, and registers the result (register_io). No ecrt.h
 /// on purpose (forward-declared master handle), so a caller names these types
 /// without master headers.
@@ -41,8 +41,8 @@ struct IODeviceContext {
 };
 
 /// @brief IO device factory. Called once per IO during
-/// EtherCATBus::initialize(); returning nullptr or throwing makes
-/// initialize() refuse (the master released, the reason in its message).
+/// Master::configure(); returning nullptr or throwing makes
+/// configure() refuse (the master released, the reason in its message).
 using IODeviceFactory = std::function<std::shared_ptr<DeviceBase>(const IODeviceContext&)>;
 
 }  // namespace plem::fieldbus::ethercat

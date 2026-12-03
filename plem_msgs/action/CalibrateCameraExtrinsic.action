@@ -1,0 +1,51 @@
+# plem_msgs/action/CalibrateCameraExtrinsic
+# Vendor-neutral hand-eye camera extrinsic calibration session.
+# The goal always carries the explicit board spec.
+
+# Goal
+string board_type            # "charuco" | "checkerboard"
+int32 board_cols             # squares along one board side — BOTH types; order-free with board_rows (count the physical board)
+int32 board_rows             # squares along the other board side
+float64 square_size_m        # printed square edge length [m]
+float64 marker_size_m        # charuco marker edge length [m]; 0.0 for checkerboard
+string aruco_dictionary      # charuco OpenCV dictionary name (e.g. "DICT_5X5_100"); "" for checkerboard
+bool manual_capture          # true: operator-triggered captures only (no auto motion — motion-restricted cells)
+int32 samples_target         # collection goal for THIS session; 0 = use the server's configured default. A value below the server's minimum is refused when the goal is received (the refusal names the minimum).
+
+---
+# Result
+bool success
+string error_code            # machine-readable failure class; "" on success
+string message               # human-readable what/why/how-to-fix
+
+# Candidate transform parent <- camera (eye-in-hand: parent = robot wrist link,
+# the camera-mount parent). Rotation is a unit quaternion, canonical sign
+# qw >= 0 — never RPY on the wire (RPY is display/URDF-boundary only).
+float64 x
+float64 y
+float64 z
+float64 qx
+float64 qy
+float64 qz
+float64 qw
+
+# Quality report (validator). Rotation error is a geodesic angle [rad] —
+# per-axis RPY deltas are meaningless near the gimbal singularity.
+float64 rms_residual_m
+float64 rotation_rms_rad
+int32 samples_used
+
+# Full validator report as canonical JSON (with a report_version field). The
+# scalar fields above are the quick summary; the report adds per-method
+# comparison, stationarity, thresholds and pass/fail reasons.
+string validation_report_json
+
+---
+# Feedback
+string stage                 # session state machine phase
+bool board_visible           # live: true only when an observation taken for this frame or step has a board pose
+int32 corner_count           # last observed value (held across frames without a fresh observation)
+float64 detection_quality    # 0..1 normalized detection confidence; 0 when the observation has no board pose; last observed value, held like corner_count (so !board_visible && detection_quality > 0 means a held value)
+int32 samples_collected
+int32 samples_target
+string note                  # transient operator guidance ("move closer", "board moved", ...)

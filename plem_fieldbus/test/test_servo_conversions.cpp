@@ -294,7 +294,7 @@ TEST_F(ServoConversionsTest, ToTorqueCountSaturatesAtInt16Boundary) {
 // to_torque_count is an installed public-header entry point, so it must be
 // total on its own: non-finite torque maps to 0 (safe neutral) instead of a
 // NaN reaching the int16 cast (UB). The production ingress
-// (DeviceServo::set_command) additionally rejects non-finite fail-fast; this
+// (DeviceServo::set_target_torque) additionally rejects non-finite fail-fast; this
 // pins the release-mode backstop for direct header callers.
 TEST_F(ServoConversionsTest, ToTorqueCountZeroesNonFiniteTorque) {
     EXPECT_EQ(to_torque_count(NewtonMeter(std::numeric_limits<double>::quiet_NaN()), typical_spec_).value(), 0);

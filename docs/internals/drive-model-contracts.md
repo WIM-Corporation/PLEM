@@ -37,7 +37,7 @@ The loader projects the file onto one flat value spec (`DriveModelSpec<N>`):
   Everything else is judged **where a hand-assembled spec is judged too**:
   - bus Step 0 (per-slave `validate_pdo_mapping`, duplicate (ring position, `od_offset`), OD overflow,
     Error code width) before `DriveHost::create` calls the master;
-  - the fault-reset pacing × period predicate after bus initialize;
+  - the fault-reset pacing × period predicate after bus `configure()`;
   - the DC sync0 rules after the master is acquired and before activation.
 
   These checks are not copied into the loader. Bus Step 0 is one pure function, `validate_bus_configuration`
@@ -106,7 +106,7 @@ The loader projects the file onto one flat value spec (`DriveModelSpec<N>`):
 ## 8. Where each rule is checked
 
 "Value gate" is `validate_drive_model_spec`, called by the loader. The other checks run where a
-hand-assembled spec is judged too (Step 0, setters, `configure_DC` — §3.2).
+hand-assembled spec is judged too (Step 0, the `DriveLoop` constructor, `configure_DC` — §3.2).
 
 | Rule | Checked by | File layer |
 |---|---|---|
@@ -116,22 +116,22 @@ hand-assembled spec is judged too (Step 0, setters, `configure_DC` — §3.2).
 | Ring position and identity | `check_slaves` (position ≥ 0, VID/PID ≠ 0) + value gate (`ring_position` ≤ 65535) | reads 0..2³¹−1; VID/PID 0 refused first |
 | Duplicate ring position, orphan slave | `check_slaves` | duplicates at the value gate; orphans by the empty-`axes` rule first. Gaps and any order allowed |
 | Mapping policy and storage | `check_slaves` (`kMax*` capacity; sync_count 0 = scanned passes); the SM number range (0..15) at Step 0 | empty `sync_managers`, over capacity, other values; `generated` on a slave with more than four axes |
-| Mapping structure, per-mode roles, direction, width, address overlap | `validate_pdo_mapping` (declared: bus Step 0; scanned: bus Step 3; per slave, for all its axes). The required-role list is that validator's — PLEM's minimum, not a universal one | — |
+| Mapping structure, per-mode roles, direction, width, address overlap, CiA 402 digital outputs (0x60FE on any channel) in an output SM | `validate_pdo_mapping` (declared: bus Step 0; scanned: bus Step 3; per slave, for all its axes). The required-role list is that validator's — PLEM's minimum, not a universal one | — |
 | Channel grid, mode, `mode_display_timing`, profile | `check_axes` | `channel` 1..8 before multiplying |
-| Duplicate (ring position, `od_offset`), standard OD overflow | `validate_bus_configuration` (bus initialize Step 0) | — |
+| Duplicate (ring position, `od_offset`), standard OD overflow | `validate_bus_configuration` (bus `configure()` Step 0) | — |
 | Error code | `check_axes` (width 0 refused) + Step 0 (16-bit width, address overflow, mapped) | `index: 0` refused |
 | Factor parameters | value gate (positive, file-key wording) + `validate_axis_factors` | — |
 | Torque limit | value gate (`cst`: finite, min < 0 < max; otherwise 0/0 — the loader refuses the key off `cst`) | — |
-| Velocity limit | value gate (finite and positive; `csp`: `velocity_cap_rad_s` > 0, `check_csp_step`) → `set_drive_limits` (finite, > 0) | missing or not a number |
-| Stop deceleration | value gate (`csp`, `csv`: finite and positive; `cst`: 0 — file-key wording) → `set_drive_stop` | missing, 0 or less on a `csp` or `csv` axis; the key on a `cst` axis |
+| Velocity limit | value gate (finite and positive; `csp`: `velocity_cap_rad_s` > 0, `check_csp_step`) → `DriveLoopConfig::Drive` (finite, > 0; checked when the loop is built) | missing or not a number |
+| Stop deceleration | value gate (`csp`, `csv`: finite and positive; `cst`: 0 — file-key wording) → `DriveLoopConfig::Drive` | missing, 0 or less on a `csp` or `csv` axis; the key on a `cst` axis |
 | `ramp` | file layer: refused, with the message to delete it (§4.2b) | — |
-| Reset policy × pacing, period | `validate_fault_reset` (value gate) + setter predicate (after bus initialize) | `pacing` missing under `bounded_auto_reset` or written under `none` |
+| Reset policy × pacing, period | `validate_fault_reset` (value gate) + the `DriveLoop` constructor (`DriveLoopConfig`) | `pacing` missing under `bounded_auto_reset` or written under `none` |
 | DC values and divisibility | value gate (`dc_sync0` → every `assign_activate ≠ 0`; `write_cycle_time` refused under `drive_default`) + `configure_DC()` (including a refused reservation of the 0x1C32:02 write) | `dc` under `drive_default`, a missing `dc` under `dc_sync0` and `write_cycle_time: false` refused |
 | Names | `check_model_name` + value gate (axis names, §4.5) | over 31 bytes, control characters, whitespace-only model name |
 | Profile | `validate_cia402_profile` (value gate) | unknown state, over 16 rows, empty, `null` |
 | `schema` | — | exactly `cia402_drive/v1` |
 | `bus.name` | `plem drive check` (required there; the loader takes a file without it) | a ROS name token, at most 64 bytes, when present |
-| Startup SDO width, value, conflicts | value gate (size 1/2/4, value range, 16 per slave, core-owned objects) + Step 0 | range-checked before narrowing |
-| Stored SDO width, value, duplicates | value gate (size 1/2/4, value range, 16 per slave, duplicate address, address in the slave's `startup_sdo`, slave past the count) + Step 0; output-PDO and mapping objects are skipped with a WARN at Step 3.6 (§4.9) | `[]` refused; range-checked before narrowing |
+| Startup SDO width, value, conflicts | value gate (size 1/2/4, value range, 16 per slave, core-owned objects) + Step 0 (the slave-wide core-owned objects again, and the CiA 402 digital outputs, 0x60FE on any channel, §4.7) | range-checked before narrowing |
+| Stored SDO width, value, duplicates | value gate (size 1/2/4, value range, 16 per slave, duplicate address, address in the slave's `startup_sdo`, slave past the count) + Step 0 (also refuses the CiA 402 digital outputs, §4.9); output-PDO and mapping objects are skipped with a WARN at Step 3.6 (§4.9) | `[]` refused; range-checked before narrowing |
 | §4.4 execution | value gate + `DriveHost` (carry, enable gate) + `run_drive_safety_cycle` | — |
-| Approval binding, digests, identity | `inspect_drive_model` (§6 judgments 1–8) + `EtherCATBus::verify_slave_identity` (initialize Step 3.5) | record shape (judgment 1); approved fails closed |
+| Approval binding, digests, identity | `inspect_drive_model` (§6 judgments 1–8) + `ethercat::Master::verify_slave_identity` (`configure()` Step 3.5) | record shape (judgment 1); approved fails closed |

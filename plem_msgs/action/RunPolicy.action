@@ -1,0 +1,24 @@
+# Beta: not yet verified on a robot; not recommended for production use.
+# Run a policy once (/{robot_id}/plem/run_policy): the robot of this namespace follows the actions a policy
+# server returns until the run ends. The policy server and the cameras are named in the configuration file.
+# A policy cannot tell whether the task is done: the run lasts duration_s, and the caller that judges the task
+# done earlier cancels the goal. One goal runs at a time; a goal sent while another runs ends REJECTED.
+# duration_s is counted in whole policy steps, rounded up; time spent waiting for inference or the gripper does
+# not count. It must be finite and greater than 0, else the goal ends REJECTED.
+string config       # absolute path of the policy configuration file on the computer that serves this action
+string instruction  # the task instruction given to the policy; empty for a policy that takes none
+float64 duration_s  # motion time the policy gets, s
+---
+uint8 FINISHED=1    # the policy used up duration_s; the robot has stopped
+uint8 REJECTED=2    # refused before this goal moved the robot
+uint8 STOPPED=3     # the executor or jog stopped the run early without engaging the brakes; the robot has stopped
+uint8 BRAKED=4      # the executor ended the run with a brake stop; detail says when the brakes could not be
+                    # confirmed. Resume with set_mode, after reset_error when safety_mode shows PROTECTIVE_STOP
+uint8 CANCELED=5    # the caller canceled the goal; the robot has stopped
+uint8 outcome       # one of the above; 0 only in a result that was never filled
+string reason       # short stable code naming why the run ended; branch on it, not on detail
+string detail       # what happened, why, and how to fix it
+---
+float64 elapsed_s            # motion time counted against duration_s so far, s
+float64 effective_latency_s  # age of the observation behind the latest action chunk when that chunk arrived, s
+float64 inference_time_s     # inference time the policy server reported for that chunk, s; NaN when it reports none

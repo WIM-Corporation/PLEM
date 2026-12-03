@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// @file rt_raw_arrays.hpp
-/// @brief The arrays of plem_rt_msgs/RtRawBatch, listed once for the batcher
+/// @brief The arrays of plem_msgs/RtRawBatch, listed once for the batcher
 /// and the relay (not installed).
 
 #pragma once
 
 #include <plem/core/monitoring/rt_sample.hpp>
-#include <plem_rt_msgs/msg/rt_raw_batch.hpp>
+#include <plem_msgs/msg/rt_raw_batch.hpp>
 
 namespace plem::drive::ros {
 
@@ -20,7 +20,7 @@ namespace plem::drive::ros {
 /// array whose length is wrong).
 template <typename PerSample, typename PerJoint>
 void for_each_rt_raw_array(PerSample&& per_sample, PerJoint&& per_joint) {
-    using B = plem_rt_msgs::msg::RtRawBatch;
+    using B = plem_msgs::msg::RtRawBatch;
     using S = plem::core::monitoring::RtSample;
     per_sample("monotonic_ns", &B::monotonic_ns, &S::monotonic_ns);
     per_sample("sequence", &B::sequence, &S::sequence);

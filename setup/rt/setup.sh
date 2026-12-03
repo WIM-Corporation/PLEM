@@ -3152,6 +3152,10 @@ fleet_consent() {
     echo "  Optional: get notices about newly validated JetPack versions and early access to PLEM Pro."
     echo "  WIM may email you about these. Reply to any of them to stop. If device reporting is on,"
     echo "  the address is linked to this device. Remove it any time: sudo plem-fleet forget-email"
+    echo
+    echo "  PLEM Pro adds calibration, robot-level control, fleet management and support from WIM:"
+    echo "  https://www.wimcorp.co.kr/en/product/plem"
+    echo
     local email=""
     read -rp "  Email (Enter to skip): " email </dev/tty || true
     if [[ -n "$email" ]]; then

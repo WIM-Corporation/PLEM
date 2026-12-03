@@ -122,7 +122,9 @@ flowchart LR
 
 PLEM is a robot control platform for NVIDIA Jetson. This repository holds the drive layer it is built on: the
 real-time core and the EtherCAT drive control, with one drive model (a Panasonic A6B pair) as the worked example. The
-rest of the platform is PLEM Pro, which is not published here. PLEM Pro adds what this repository leaves out:
+rest of the platform is PLEM Pro, which is not published here. The ROS 2 interfaces of the PLEM Pro robot stack are
+published here as [`plem_msgs`](plem_msgs/README.md), so a client of that stack builds from this repository alone; their
+implementation is not published. PLEM Pro adds what this repository leaves out:
 
 - joint control beyond the drive's own modes: torque controllers, gravity compensation and hand guiding
 - calibration of cameras to the robot
@@ -171,11 +173,11 @@ still not known, and the drive model file schema marks rule by rule what was ver
 
 | Path | What it is |
 |---|---|
-| `plem_core` | Timing, logging, RT thread configuration, the lock-free queues the RT loop reports through, SHA-256 (libsodium) and the shared RT data block (`SharedJointData`) |
+| `plem_core` | Timing, logging, RT thread configuration, the lock-free queues the RT loop reports through, SHA-256 (libsodium) and the shared RT data block (`JointExchange`) |
 | `plem_fieldbus` | The EtherCAT bus (IgH master), the CiA 402 state machine, brakes, protective stop, and PDO mapping checks |
 | `plem_drive` | The `plem drive` command (`check`, `run`; installed as `plem-drive`), the Python client `plem.drive`, the ros2_control hardware interface and stream controller plugin, the bench, the monitor, `rt_raw_relay`, examples (with the `a6b_pair` PlotJuggler layout) and the `add-drive` agent skill. Under them sits the drive library without ROS: the drive model file loader and value checks, the drive host, and `drive_model_tool` |
-| `plem_rt_msgs` | ROS 2 interfaces every PLEM RT host shares: the RT event and raw cycle messages and the control command service |
-| `plem_drive_msgs` | ROS 2 messages specific to the drive bus: its facts (`DriveInfo`) and status (`DriveStatus`) |
+| [`plem_robot_interface`](plem_robot_interface/README.md) | The C++ contract of a PLEM robot (`IRobot`, `IModeControl`), header-only; its implementation belongs to the unpublished robot stack |
+| [`plem_msgs`](plem_msgs/README.md) | The ROS 2 interfaces of PLEM in one package: the RT event and raw cycle messages and the control command service every RT host shares, the drive bus's facts (`DriveInfo`) and status (`DriveStatus`), and the interfaces of the unpublished robot stack |
 | [`docs/install.md`](docs/install.md) | Setting up a Jetson AGX Orin: supported platform, choosing the EtherCAT port, running the setup wizard, real-time permission, checking the master, building the drive software from source |
 | [`docs/getting-started.md`](docs/getting-started.md) | A drive model file, `plem drive run`, moving and streaming, stopping, bench and approval, monitoring, a two-axis example |
 | [`docs/cia402-drive-model.md`](docs/cia402-drive-model.md) | The drive model file schema: every key, and where each rule is checked |

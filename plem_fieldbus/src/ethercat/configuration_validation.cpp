@@ -30,10 +30,13 @@ core::Result<void> validate_bus_configuration(const std::vector<ServoInfo>& serv
                 "Required: every channel declares an implemented unit with finite parameters > 0 (encoder_resolution > "
                 "0), vendor_id/product_code != 0, finite min_torque_nm < max_torque_nm with min_torque_nm <= 0 <= "
                 "max_torque_nm, od_offset on the 0x800 grid of "
-                "channels 1..{}, slave_position -1..65535 (the master addresses a slave by a 16-bit ring position), "
+                "channels 1..{}, slave_position 0..65535 (declared: the master addresses a slave by a 16-bit ring "
+                "position), "
                 "modes_of_operation CYCLIC_SYNC_TORQUE, CYCLIC_SYNC_POSITION or CYCLIC_SYNC_VELOCITY, "
-                "mode_display_timing declared PRE_ENABLE or POST_ENABLE (no default exists), "
-                "fault_reset_pulse_ms <= {}, joint_offset 0 on an endless axis (position_endless).",
+                "mode_display_timing declared PRE_ENABLE, POST_ENABLE or ABSENT (no default exists), "
+                "fault_reset_pulse_ms <= {}, joint_offset 0 on an endless axis (position_endless), no "
+                "position_before_enable_index on an axis "
+                "that reads 0 until loaded (position_reads_zero_until_loaded).",
                 i, info.dump(), channels ? std::string("ok") : channels.message(), kMaxCia402Channels,
                 kMaxFaultResetPulseMs));
         }
@@ -144,6 +147,14 @@ core::Result<void> validate_bus_configuration(const std::vector<ServoInfo>& serv
                 fmt::format("slave {} (axes {}): declared PDO layout rejected — refusing to initialize: {}", slave,
                             group.members, error.message()));
         }
+        // A scanned slave is the drive's own setting, which this check cannot see.
+        if (!declares_output_watchdog(first.pdo_mapping->syncs, first.pdo_mapping->sync_count)) {
+            return core::Result<void>::error(fmt::format(
+                "slave {} (axes {}): the declared PDO layout has no output sync manager with the watchdog enabled — "
+                "losing the master must stop the drive, and once the master is gone the core relies on the drive's "
+                "SM watchdog for that; enable the watchdog on an output sync manager. Refusing to initialize.",
+                slave, group.members));
+        }
     }
     // Startup SDO lists (drive-model schema §4.7): each names a slave hosting
     // an injected servo, and every write is one the master can reserve; same
@@ -173,6 +184,22 @@ core::Result<void> validate_bus_configuration(const std::vector<ServoInfo>& serv
                         "slave {} {} SDO {} (0x{:04x}:{:02x}) has size {} and value 0x{:x} — the size must be 1, 2 "
                         "or 4 bytes and the value must fit in it. Refusing to initialize.",
                         list.slave_position, kind, i, sdo.index, sdo.subindex, sdo.size, sdo.value));
+                }
+                if (lists == &startup && is_core_owned_slave_object(sdo.index)) {
+                    return core::Result<void>::error(fmt::format(
+                        "slave {} startup SDO {} (0x{:04x}:{:02x}) is a PDO assignment/mapping or sync-manager object "
+                        "— core-owned: ecrt.h reserves PDO mapping and assignment to the master's own configuration, "
+                        "and the DC fields declare the synchronisation, so a startup write would be a second source. "
+                        "Remove the entry from the list. Refusing to initialize.",
+                        list.slave_position, i, sdo.index, sdo.subindex));
+                }
+                if (is_cia402_digital_outputs(sdo.index)) {
+                    return core::Result<void>::error(fmt::format(
+                        "slave {} {} SDO {} (0x{:04x}:{:02x}) names the CiA 402 digital outputs (0x60FE of channel "
+                        "{}) — a drive may couple a brake output to them, and a write can release that brake while "
+                        "the drive is not enabled, so no SDO list may name them. Remove the entry from the list. "
+                        "Refusing to initialize.",
+                        list.slave_position, kind, i, sdo.index, sdo.subindex, (sdo.index - 0x6000) / 0x800 + 1));
                 }
             }
         }

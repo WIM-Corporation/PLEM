@@ -515,3 +515,64 @@ TEST(Cia402CommandDecode, EveryRepresentativeWordDecodesBackToItsCommand) {
 }
 
 }  // namespace
+
+// ── Operation-Enabled hold (Cia402OperationEnabledHold) ──────────────────────
+
+namespace hold_tests {
+using plem::fieldbus::Cia402OperationEnabledHold;
+using plem::fieldbus::ServoState;
+constexpr Cia402OperationEnabledHold kHold{0x100F, 0x1000};
+
+TEST(Cia402OperationEnabledHoldValidation, UndeclaredAndAFullDeclarationAreValid) {
+    EXPECT_TRUE(plem::fieldbus::validate_cia402_operation_enabled_hold({}));
+    EXPECT_TRUE(plem::fieldbus::validate_cia402_operation_enabled_hold(kHold));
+}
+
+TEST(Cia402OperationEnabledHoldValidation, AMaskWithoutAWordIsRejected) {
+    const auto result = plem::fieldbus::validate_cia402_operation_enabled_hold({0x0000, 0x1000});
+    ASSERT_FALSE(result);
+    EXPECT_NE(result.message().find("no control_word"), std::string::npos) << result.message();
+}
+
+TEST(Cia402OperationEnabledHoldValidation, AWordDroppingAnEnableBitIsRejected) {
+    const auto result = plem::fieldbus::validate_cia402_operation_enabled_hold({0x1007, 0x1000});
+    ASSERT_FALSE(result);
+    EXPECT_NE(result.message().find("0x000F"), std::string::npos) << result.message();
+}
+
+TEST(Cia402OperationEnabledHoldValidation, AWordWithoutAnAckMaskIsRejected) {
+    const auto result = plem::fieldbus::validate_cia402_operation_enabled_hold({0x100F, 0x0000});
+    ASSERT_FALSE(result);
+    EXPECT_NE(result.message().find("no status_ack_mask"), std::string::npos) << result.message();
+}
+
+TEST(Cia402OperationEnabledHoldDecision, TheWordIsHeldOnlyInASettledReleasedOperationEnabled) {
+    using plem::fieldbus::should_hold_operation_enabled_word;
+    EXPECT_TRUE(should_hold_operation_enabled_word(kHold, ServoState::OPERATION_ENABLED, true, false, true));
+    EXPECT_FALSE(should_hold_operation_enabled_word({}, ServoState::OPERATION_ENABLED, true, false, true))
+        << "undeclared";
+    EXPECT_FALSE(should_hold_operation_enabled_word(kHold, ServoState::SWITCHED_ON, true, false, true))
+        << "not enabled";
+    EXPECT_FALSE(should_hold_operation_enabled_word(kHold, ServoState::OPERATION_ENABLED, false, false, true))
+        << "a held state on an unrecognized word is not evidence";
+    EXPECT_FALSE(should_hold_operation_enabled_word(kHold, ServoState::OPERATION_ENABLED, true, true, true))
+        << "a walking sequence owns the wire";
+    EXPECT_FALSE(should_hold_operation_enabled_word(kHold, ServoState::OPERATION_ENABLED, true, false, false))
+        << "an axis this controller did not release";
+}
+
+TEST(Cia402OperationEnabledHoldDecision, TheAckNeedsEveryMaskBitInARecognizedOperationEnabled) {
+    using plem::fieldbus::operation_enabled_hold_acknowledged;
+    constexpr Cia402OperationEnabledHold two_bits{0x100F, 0x1400};
+    EXPECT_TRUE(operation_enabled_hold_acknowledged(kHold, ServoState::OPERATION_ENABLED, true, 0x3237));
+    EXPECT_FALSE(operation_enabled_hold_acknowledged(kHold, ServoState::OPERATION_ENABLED, true, 0x2237));
+    EXPECT_FALSE(operation_enabled_hold_acknowledged(two_bits, ServoState::OPERATION_ENABLED, true, 0x3237))
+        << "one of two mask bits";
+    EXPECT_FALSE(operation_enabled_hold_acknowledged(kHold, ServoState::SWITCHED_ON, true, 0x3233))
+        << "the bit outside OPERATION_ENABLED";
+    EXPECT_FALSE(operation_enabled_hold_acknowledged(kHold, ServoState::OPERATION_ENABLED, false, 0x3237))
+        << "unrecognized word";
+    EXPECT_FALSE(operation_enabled_hold_acknowledged({}, ServoState::OPERATION_ENABLED, true, 0xFFFF))
+        << "undeclared is never acknowledged";
+}
+}  // namespace hold_tests

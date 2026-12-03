@@ -23,7 +23,7 @@ namespace plem::fieldbus::test {
  *
  * Shipped as the static library plem_fieldbus_fake_master (built, installed
  * and exported only with BUILD_TESTING). A test executable that links it
- * defines every ecrt_* function itself, so EtherCATBus::initialize() runs
+ * defines every ecrt_* function itself, so Master::configure() runs
  * hermetically and the exact ecrt call sequence is assertable (e.g.
  * "slave_config_dc happens before master_activate") — whether the bus code is
  * compiled into the test (this package's own fake-master targets) or comes
@@ -39,6 +39,14 @@ struct FakeEcrt {
     /// (a slave config, a state knob) aborts the test with a message naming
     /// the limit; it is the fake's ring size, not a master refusal.
     static constexpr unsigned int kMaxSlaves = 16;
+
+    /// Master indices the fake models: 0..kMaxMasters-1, each its own handle.
+    /// ecrt_request_master() reserves the index: a second request of a held
+    /// index returns null (IgH: -EBUSY) until ecrt_release_master() or
+    /// reset(). An index past it, or the release of a handle the fake never
+    /// gave out, aborts the test with a message. The log names the index
+    /// ("release_master(index=N)"). Slave configs, domain and call log stay shared by all masters.
+    static constexpr unsigned int kMaxMasters = 4;
 
     /// Ordered log of every faked ecrt_* call, formatted with its
     /// load-bearing arguments (e.g. "slave_config_dc(pos=0,aa=0x300,...)").
@@ -115,9 +123,10 @@ struct FakeEcrt {
     /// only after join(), which is the happens-before edge. Cleared by reset().
     static void set_send_observer(std::function<void()> observer);
 
-    /// The fake's single master handle, the same pointer ecrt_request_master()
-    /// hands the bus. Lets a test construct an IO device with the live master
-    /// the creation contract requires, without recording a request call.
+    /// Master 0's handle, the same pointer ecrt_request_master(0) hands the
+    /// bus. Lets a test construct an IO device with the live master the
+    /// creation contract requires, without recording a request call or
+    /// reserving the index.
     [[nodiscard]] static ec_master_t* master();
 
     /// wc_state ecrt_domain_state() reports (default, and after reset():

@@ -8,7 +8,7 @@
 #include <vector>
 
 #include <plem/core/test/seqlock_data_test_peer.hpp>
-#include <plem/core/types/shared_joint_data.hpp>
+#include <plem/core/types/joint_exchange.hpp>
 
 namespace plem::core::threading {
 
@@ -111,16 +111,16 @@ TEST_F(SeqlockDataTest, ConcurrentWriterReader) {
     EXPECT_EQ(inconsistent_count.load(), 0) << "Detected " << inconsistent_count.load() << " inconsistent reads!";
 }
 
-class SharedJointDataTest : public ::testing::Test {
+class JointExchangeTest : public ::testing::Test {
   protected:
-    SharedJointData<6> shared_data_;
+    JointExchange<6> exchange_;
 };
 
-TEST_F(SharedJointDataTest, StartsNeverStamped) {
-    EXPECT_EQ(shared_data_.last_cycle_ns.load(), 0) << "0 means the RT loop has not written a cycle yet";
+TEST_F(JointExchangeTest, StartsNeverStamped) {
+    EXPECT_EQ(exchange_.last_cycle_ns.load(), 0) << "0 means the RT loop has not written a cycle yet";
 }
 
-TEST_F(SharedJointDataTest, JointActualValuesTorqueRoundTrip) {
+TEST_F(JointExchangeTest, JointActualValuesTorqueRoundTrip) {
     JointActualValues<6> write_data;
     for (size_t i = 0; i < 6; ++i) {
         write_data.states[i].position_actual_value = static_cast<double>(i) * 0.1;
@@ -128,17 +128,17 @@ TEST_F(SharedJointDataTest, JointActualValuesTorqueRoundTrip) {
         write_data.states[i].torque_actual_value = static_cast<double>(i) * 1.5;
     }
 
-    shared_data_.joint_actual.write(write_data);
+    exchange_.joint_actual.write(write_data);
 
     JointActualValues<6> read_data;
-    EXPECT_TRUE(shared_data_.joint_actual.read(read_data));
+    EXPECT_TRUE(exchange_.joint_actual.read(read_data));
 
     for (size_t i = 0; i < 6; ++i) {
         EXPECT_DOUBLE_EQ(read_data.states[i].torque_actual_value, static_cast<double>(i) * 1.5);
     }
 }
 
-TEST_F(SharedJointDataTest, ConcurrentJointDataAccess) {
+TEST_F(JointExchangeTest, ConcurrentJointDataAccess) {
     // Simulated EtherCAT-to-controller joint data.
     std::atomic<bool> running{true};
     std::atomic<int> read_count{0};
@@ -154,7 +154,7 @@ TEST_F(SharedJointDataTest, ConcurrentJointDataAccess) {
                 data.states[i].position_actual_value = static_cast<double>(cycle);
                 data.states[i].velocity_actual_value = static_cast<double>(cycle);
             }
-            shared_data_.joint_actual.write(data);
+            exchange_.joint_actual.write(data);
             ++cycle;
         }
     });
@@ -163,7 +163,7 @@ TEST_F(SharedJointDataTest, ConcurrentJointDataAccess) {
     std::thread reader([this, &running, &read_count, &inconsistent_count]() {
         while (running.load(std::memory_order_relaxed)) {
             JointActualValues<6> data;
-            if (shared_data_.joint_actual.read(data)) {
+            if (exchange_.joint_actual.read(data)) {
                 ++read_count;
                 // Check consistency: all joints should have same position
                 double first_pos = data.states[0].position_actual_value;
@@ -287,19 +287,19 @@ TEST_F(SeqlockDataTest, ConcurrentWriterTryReaderNeverAcceptsTornData) {
 // JointDataPlane's command read does. A frozen writer leaves the previous
 // torque in effect (not zeros or garbage), including the freshness stamp the
 // staleness watchdog ages out.
-TEST_F(SharedJointDataTest, TryReadCallerKeepsPreviousTorqueWhileWriterFrozen) {
+TEST_F(JointExchangeTest, TryReadCallerKeepsPreviousTorqueWhileWriterFrozen) {
     JointCommand<6> v1;
     for (size_t i = 0; i < 6; ++i) {
         v1.value[i] = 10.0 + static_cast<double>(i);
     }
     v1.update_ns = 100;
-    shared_data_.command.write(v1);
+    exchange_.command.write(v1);
 
     double persistent_torque[6] = {0};  // caller-side, outside the cycle loop
     int64_t last_update_ns = 0;
 
     JointCommand<6> tmp;
-    if (shared_data_.command.try_read(tmp)) {
+    if (exchange_.command.try_read(tmp)) {
         for (size_t i = 0; i < 6; ++i) {
             persistent_torque[i] = tmp.value[i];
         }
@@ -308,9 +308,9 @@ TEST_F(SharedJointDataTest, TryReadCallerKeepsPreviousTorqueWhileWriterFrozen) {
     ASSERT_EQ(last_update_ns, 100);
 
     // Next cycle: the command writer is preempted mid-write of the next command.
-    SeqlockDataTestPeer::freeze_writer_mid_write(shared_data_.command);
+    SeqlockDataTestPeer::freeze_writer_mid_write(exchange_.command);
     tmp = JointCommand<6>{};  // temp buffer content must not matter
-    if (shared_data_.command.try_read(tmp)) {
+    if (exchange_.command.try_read(tmp)) {
         for (size_t i = 0; i < 6; ++i) {
             persistent_torque[i] = tmp.value[i];
         }
@@ -327,9 +327,9 @@ TEST_F(SharedJointDataTest, TryReadCallerKeepsPreviousTorqueWhileWriterFrozen) {
 // process mixing builds) stays what `T data_` gave.
 static_assert(sizeof(SeqlockData<JointActualValues<6>>) == 192);
 static_assert(sizeof(SeqlockData<JointCommand<6>>) == 128);
-static_assert(sizeof(SharedJointData<1>) == 256);
-static_assert(sizeof(SharedJointData<6>) == 576);
-static_assert(sizeof(SharedJointData<8>) == 768);
+static_assert(sizeof(JointExchange<1>) == 256);
+static_assert(sizeof(JointExchange<6>) == 576);
+static_assert(sizeof(JointExchange<8>) == 768);
 
 // A payload whose members have non-zero defaults.
 struct Defaults {
@@ -348,7 +348,7 @@ TEST(SeqlockDataDefaults, FreshLockReadsTheTypesOwnDefaults) {
 }
 
 static_assert(alignof(SeqlockData<JointActualValues<6>>) == 64);
-static_assert(alignof(SharedJointData<6>) == 64);
+static_assert(alignof(JointExchange<6>) == 64);
 
 TEST(SeqlockDataLayout, PayloadSitsRightAfterTheEightByteSequence) {
     SeqlockData<JointCommand<6>> lock;

@@ -5,7 +5,7 @@
 /// @brief The DeviceBase hooks as the bus and controller call them, seen by a
 /// recording IO device injected through the IO device factory:
 /// configure_after_domain (once, after the entry list, before the servo
-/// startup SDOs; < 0 makes initialize() refuse), the factory context's bus
+/// startup SDOs; < 0 makes configure() refuse), the factory context's bus
 /// period, and the per-cycle order note_received_frame → read → write. The RT
 /// loop runs in lock step (the send observer parks it after every cycle) so
 /// the order is cycle-exact.
@@ -21,20 +21,20 @@
 
 #include <plem/core/monitoring/monitoring_context.hpp>
 #include <plem/core/types/control_mode_flags.hpp>
-#include <plem/core/types/shared_joint_data.hpp>
+#include <plem/core/types/joint_exchange.hpp>
 
 #include "fake_master_fixture.hpp"
 #include "plem/fieldbus/cia402_profile.hpp"
-#include "plem/fieldbus/ethercat/bus.hpp"
-#include "plem/fieldbus/ethercat/controller.hpp"
+#include "plem/fieldbus/ethercat/drive_loop.hpp"
+#include "plem/fieldbus/ethercat/master.hpp"
 #include "plem/fieldbus/test/fake_ecrt.hpp"
 #include "plem/fieldbus/test/single_axis_cst_layout.hpp"
 
 using plem::fieldbus::ethercat::DeviceBase;
-using plem::fieldbus::ethercat::EtherCATBus;
-using plem::fieldbus::ethercat::EtherCATController;
+using plem::fieldbus::ethercat::DriveLoop;
 using plem::fieldbus::ethercat::IODeviceContext;
 using plem::fieldbus::ethercat::IOInfo;
+using plem::fieldbus::ethercat::Master;
 using plem::fieldbus::ethercat::ServoInfo;
 using plem::fieldbus::ethercat::SlaveSdos;
 using plem::fieldbus::test::FakeEcrt;
@@ -93,6 +93,7 @@ IOInfo one_io() {
     IOInfo info{};
     info.vendor_id = layout::kSyntheticVendorId;
     info.product_code = 0x50000000;
+    info.slave_position = kServos;  // after the servos at 0..kServos-1
     return info;
 }
 
@@ -113,17 +114,19 @@ class IoDeviceHooksTest : public ::testing::Test {
     /// A bus of six servos and one recording IO device (slave 6).
     plem::core::Result<void> init_bus(int64_t period_ns, std::string configure_refusal = {},
                                       std::string register_refusal = {}) {
-        bus_ = std::make_shared<EtherCATBus>(0);
-        bus_->set_servo_config(std::vector<ServoInfo>(kServos, plem::fieldbus::test::make_servo_info()));
-        bus_->set_io_config({one_io()});
-        bus_->set_startup_sdos({SlaveSdos{0, {{0x2000, 0x01, 2, 0x1234}}}});
-        bus_->set_cycle_time_ns(static_cast<uint64_t>(period_ns));
-        bus_->set_io_device_factory([this, configure_refusal, register_refusal](const IODeviceContext& context) {
+        bus_ = std::make_shared<Master>(0);
+        Master::Setup bus_setup{
+            .cycle_time_ns = static_cast<uint64_t>(period_ns),
+            .dc_enable = false,
+            .servos = plem::fieldbus::test::servos_on_slaves(kServos, plem::fieldbus::test::make_servo_info())};
+        bus_setup.io = {one_io()};
+        bus_setup.startup_sdos = {SlaveSdos{0, {{0x2000, 0x01, 2, 0x1234}}}};
+        bus_setup.io_device_factory = [this, configure_refusal, register_refusal](const IODeviceContext& context) {
             seen_period_ns_ = context.cycle_period_ns;
             device_ = std::make_shared<RecordingIoDevice>(context, configure_refusal, register_refusal);
             return device_;
-        });
-        return bus_->initialize();
+        };
+        return bus_->configure(bus_setup);
     }
 
     void start_loop() {
@@ -135,13 +138,11 @@ class IoDeviceHooksTest : public ::testing::Test {
         ASSERT_TRUE(ctx_.initialize().is_ok());
         flags_ = std::make_shared<plem::core::ControlModeFlags>();
         flags_->motion_enabled.store(true, std::memory_order_release);
-        shared_ = std::make_shared<plem::core::SharedJointData<6>>();
-        auto config = plem::fieldbus::test::test_controller_config<6>();
-        controller_ = std::make_unique<EtherCATController<6>>(config);
-        controller_->set_bus(bus_);
-        controller_->set_mode_flags(flags_);
-        controller_->set_shared_data(shared_);
-        controller_->set_monitoring_context(&ctx_);
+        exchange_ = std::make_shared<plem::core::JointExchange<6>>();
+        auto config = plem::fieldbus::test::test_drive_loop_config<6>();
+        config.mode_flags = flags_.get();
+        config.monitoring_context = &ctx_;
+        controller_ = std::make_unique<DriveLoop<6>>(config, *bus_, exchange_);
         FakeEcrt::set_send_observer([this] { gate_.on_send(); });
         ASSERT_TRUE(controller_->start());
         ASSERT_TRUE(gate_.wait_first());
@@ -164,12 +165,12 @@ class IoDeviceHooksTest : public ::testing::Test {
 
     plem::fieldbus::test::Lockstep gate_;
     plem::core::monitoring::MonitoringContext ctx_;
-    std::shared_ptr<EtherCATBus> bus_;
+    std::shared_ptr<Master> bus_;
     std::shared_ptr<RecordingIoDevice> device_;
     int64_t seen_period_ns_{0};
     std::shared_ptr<plem::core::ControlModeFlags> flags_;
-    std::shared_ptr<plem::core::SharedJointData<6>> shared_;
-    std::unique_ptr<EtherCATController<6>> controller_;
+    std::shared_ptr<plem::core::JointExchange<6>> exchange_;
+    std::unique_ptr<DriveLoop<6>> controller_;
 };
 
 }  // namespace
@@ -208,7 +209,7 @@ TEST_F(IoDeviceHooksTest, ConfigureAfterDomainRefusalSaysItsCauseAndReleasesTheM
 }
 
 // The device knows why it cannot register its PDOs; that text is what the
-// operator reads in initialize()'s refusal, with the slave it came from.
+// operator reads in configure()'s refusal, with the slave it came from.
 TEST_F(IoDeviceHooksTest, ARegisterPdosRefusalReachesInitializeWithItsOwnText) {
     const auto refused = init_bus(1'000'000, {}, "object 0x7000:01 is not in this board's mapping");
     ASSERT_FALSE(refused.is_ok());

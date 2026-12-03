@@ -1,0 +1,64 @@
+# Online b0 tuning of one joint's ADRC controller (position domain).
+#
+# Zero/unset semantics. Strictly-positive fields
+# map 0 -> the server default (position_amplitude, frequency_hz, duration_s,
+# wc, zeta_c, wo, w_m, zeta_m, b_min, b_max, torque_limit, convergence_window_s,
+# convergence_count); every >=0 field passes 0 through as a MEANINGFUL value
+# (gamma=0 adaptation frozen; ramp_s=0 no ramp, i.e. full amplitude from the
+# first cycle; min_ref_velocity=0 guard off; adapt_start_s=0 immediate;
+# min_duration_s / convergence tolerances = 0; min_active_ratio=0 floor off;
+# max_saturation_ratio=0 is a CEILING — no saturated tick tolerated;
+# adapt_deadband=0 dead-zone off).
+# The joint oscillates +-position_amplitude [rad] around its position at goal start.
+# torque_limit [Nm] should not exceed the joint's URDF effort limit.
+uint8 joint
+float64 b_init
+float64 position_amplitude
+float64 frequency_hz
+float64 duration_s
+float64 ramp_s
+float64 wc
+float64 zeta_c
+float64 wo
+float64 gamma
+int8 adapt_sign  # REQUIRED: explicit -1 or +1 (0/unset is REJECTED)
+float64 w_m
+float64 zeta_m
+float64 b_min
+float64 b_max
+float64 torque_limit
+float64 min_ref_velocity
+float64 adapt_start_s
+bool stop_on_convergence
+float64 min_duration_s
+float64 convergence_window_s
+float64 convergence_abs_tol
+float64 convergence_rel_tol
+uint8 convergence_count
+float64 min_active_ratio
+float64 max_saturation_ratio
+# Model-error dead-zone [rad-equivalent]: adaptation pauses while the model error
+# stays below this. 0 = off (the default).
+float64 adapt_deadband
+bool use_individual_brake
+---
+bool success
+string message
+float64 b_final
+---
+float64 elapsed_s
+float64 b_hat
+float64 adapt_error
+float64 q_ref
+float64 q_ref_dot
+float64 actual_position
+float64 actual_velocity
+float64 ref_model_position
+float64 ref_model_velocity
+float64 min_ref_velocity
+float64 command_torque
+bool converged
+float64 convergence_b_delta
+float64 convergence_active_ratio
+float64 convergence_saturation_ratio
+uint8 convergence_stable_count

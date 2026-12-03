@@ -26,7 +26,7 @@ namespace plem::drive::models {
 /// PDO-layout fixed-array capacities (SM/PDO structure is validate_pdo_mapping's).
 /// Pure: no container, no DOF; `axes` is consulted only for "hosts an axis".
 /// Bus-owned and not checked here: axes sharing one slave agreeing on identity
-/// and layout object (bus.cpp initialize). Returns ok, or an error with
+/// and layout object (master.cpp configure). Returns ok, or an error with
 /// the complete text. `tag` is the caller's name ("[<tag>] model
 /// spec …"). Message bytes are a contract: tests pin them verbatim.
 core::Result<void> check_slaves(std::span<const models::SlaveSpec> slaves, std::span<const models::AxisSpec> axes,
@@ -36,7 +36,7 @@ core::Result<void> check_slaves(std::span<const models::SlaveSpec> slaves, std::
 /// served mode, declared mode display, mandatory CiA 402 profile, a declared
 /// ErrorCode role (index != 0) with width != 0. Pure, same contract as check_slaves. Bus-owned and not checked
 /// here: cross-axis (slave, channel) uniqueness, od_offset / ErrorCode-index
-/// OD overflow, the fixed 16-bit ErrorCode width (bus.cpp initialize, schema §8).
+/// OD overflow, the fixed 16-bit ErrorCode width (master.cpp configure, schema §8).
 core::Result<void> check_axes(std::span<const models::AxisSpec> axes, std::string_view tag);
 
 /// @brief Model-name rules over the fixed char array: NUL-terminated inside

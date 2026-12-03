@@ -20,7 +20,7 @@
 #include <type_traits>
 #include <utility>
 
-#include <plem/fieldbus/ethercat/bus.hpp>
+#include <plem/fieldbus/ethercat/master.hpp>
 #include <plem/fieldbus/test/ethercat_test_probes.hpp>
 
 #include "bus_from_spec.hpp"
@@ -731,7 +731,7 @@ TEST(DriveHostEndless, TurnsPastInt32OnlyOutsideTheRange) {
 TEST(DriveHostCreate, RefusesAnInvalidSpecBeforeTouchingTheBus) {
     auto spec = one_drive();
     spec.approval = Approval::UNDECLARED;
-    auto bus = std::make_shared<fieldbus::ethercat::EtherCATBus>(0);
+    auto bus = std::make_shared<fieldbus::ethercat::Master>(0);
     auto result = DriveHost<1>::create(spec, bus, DriveHostParams{});
     ASSERT_FALSE(result);
     EXPECT_NE(result.message().find("approval is undeclared"), std::string::npos) << result.message();
@@ -749,7 +749,7 @@ TEST(DriveHostCreate, RefusesANullBus) {
 TEST(DriveHostCreate, NamesAMalformedDeclaredMappingByItsFileKey) {
     auto spec = one_drive();
     spec.slaves[0].pdo_mapping.syncs[2].pdos[0].index = 0x1A01;  // a TxPDO number under the output SM
-    auto bus = std::make_shared<fieldbus::ethercat::EtherCATBus>(0);
+    auto bus = std::make_shared<fieldbus::ethercat::Master>(0);
     auto result = DriveHost<1>::create(spec, bus, DriveHostParams{});
     ASSERT_FALSE(result);
     EXPECT_NE(result.message().find("slaves[0].pdo_mapping: "), std::string::npos) << result.message();
@@ -850,22 +850,6 @@ TEST(DriveHostCarry, StartupSdosTravelPerSlaveInWriteOrder) {
     EXPECT_EQ(lists[1].sdos[0].value, 0xAAu);
     EXPECT_EQ(lists[1].sdos[1].value, 0x03u);
 }
-
-/// Stops create() at initialize() (this target has no master) after reading
-/// what the assembly had injected.
-class StartupSdoProbeBus : public fieldbus::test::EtherCATBusTestProbe {
-  public:
-    using fieldbus::test::EtherCATBusTestProbe::EtherCATBusTestProbe;
-    core::Result<void> initialize() override {
-        lists_at_initialize = injected_startup_sdos().size();
-        stored_lists_at_initialize = injected_stored_sdos().size();
-        identities_at_initialize = injected_expected_identity().size();
-        return core::Result<void>::error("probe: no master");
-    }
-    size_t lists_at_initialize = 0;
-    size_t stored_lists_at_initialize = 0;
-    size_t identities_at_initialize = 0;
-};
 
 // stored SDO (schema §4.9)
 TEST(DriveModelSpecValidation, AcceptsStoredSdosOnAnyObject) {
@@ -1026,24 +1010,26 @@ TEST(DriveHostCarry, ExpectedIdentitiesTravelPerDeclaredSlaveByBusPosition) {
     ASSERT_EQ(detail::drive_expected_identities(revision_only).size(), 1u) << "a revision alone is a declared value";
 }
 
-// One create() carries all three lists: each is on the bus before initialize().
-TEST(DriveHostCreate, HandsTheSdoListsAndIdentitiesToTheBusBeforeInitialize) {
+// The bus Setup create() hands the bus carries all three lists.
+TEST(DriveHostCreate, HandsTheSdoListsAndIdentitiesToTheBus) {
     auto spec = one_drive();
     spec.startup_sdo[0].writes[0] = {0x2000, 0x01, 1, 0xAA};
     spec.startup_sdo[0].count = 1;
     spec.stored_sdo[0].writes[0] = {0x3015, 0x00, 2, 2};
     spec.stored_sdo[0].count = 1;
     spec.expected_identity[0].hardware_version = std::array<char, 32>{'0', '.', '2'};
-    auto bus = std::make_shared<StartupSdoProbeBus>(0u);
-    ASSERT_FALSE(DriveHost<1>::create(spec, bus, DriveHostParams{})) << "the probe refuses initialize()";
-    ASSERT_EQ(bus->lists_at_initialize, 1u);
-    ASSERT_EQ(bus->injected_startup_sdos()[0].sdos.size(), 1u);
-    EXPECT_EQ(bus->injected_startup_sdos()[0].sdos[0].index, 0x2000);
-    ASSERT_EQ(bus->stored_lists_at_initialize, 1u);
-    ASSERT_EQ(bus->injected_stored_sdos()[0].sdos.size(), 1u);
-    EXPECT_EQ(bus->injected_stored_sdos()[0].sdos[0].index, 0x3015);
-    ASSERT_EQ(bus->identities_at_initialize, 1u);
-    EXPECT_EQ(bus->injected_expected_identity()[0].identity, spec.expected_identity[0]);
+    const fieldbus::ethercat::Master bus(0u);  // never configured: no master contact
+    auto prepared = detail::prepare_drive_bus(spec, &bus);
+    ASSERT_TRUE(prepared) << prepared.message();
+    const auto setup = detail::drive_bus_setup(spec, std::move(prepared).value());
+    ASSERT_EQ(setup.startup_sdos.size(), 1u);
+    ASSERT_EQ(setup.startup_sdos[0].sdos.size(), 1u);
+    EXPECT_EQ(setup.startup_sdos[0].sdos[0].index, 0x2000);
+    ASSERT_EQ(setup.stored_sdos.size(), 1u);
+    ASSERT_EQ(setup.stored_sdos[0].sdos.size(), 1u);
+    EXPECT_EQ(setup.stored_sdos[0].sdos[0].index, 0x3015);
+    ASSERT_EQ(setup.expected_identity.size(), 1u);
+    EXPECT_EQ(setup.expected_identity[0].identity, spec.expected_identity[0]);
 }
 
 }  // namespace

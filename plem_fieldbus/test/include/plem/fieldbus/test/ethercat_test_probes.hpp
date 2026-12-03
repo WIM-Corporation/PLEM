@@ -4,7 +4,7 @@
 #pragma once
 
 /// @file ethercat_test_probes.hpp
-/// @brief Test-only probe subclasses of EtherCATController and EtherCATBus.
+/// @brief Test-only probe subclasses of DriveLoop and Master.
 ///
 /// Header-only test support: installed only when
 /// BUILD_TESTING is ON, so release builds carry none of these accessors. The
@@ -21,15 +21,21 @@
 #include <utility>
 #include <vector>
 
-#include "plem/fieldbus/ethercat/bus.hpp"
-#include "plem/fieldbus/ethercat/controller.hpp"
+#include "plem/fieldbus/ethercat/drive_loop.hpp"
+#include "plem/fieldbus/ethercat/master.hpp"
 
 namespace plem::fieldbus::test {
 
 template <size_t DOF>
-class EtherCATControllerTestProbe : public ethercat::EtherCATController<DOF> {
+class DriveLoopTestProbe : public ethercat::DriveLoop<DOF> {
   public:
-    using ethercat::EtherCATController<DOF>::EtherCATController;
+    using ethercat::DriveLoop<DOF>::DriveLoop;
+    // Re-wire a built loop (production wires these once, from Config).
+    using ethercat::DriveLoop<DOF>::set_mode_flags;
+    using ethercat::DriveLoop<DOF>::set_monitoring_context;
+    using ethercat::DriveLoop<DOF>::set_committed_mode_probe;
+    using ethercat::DriveLoop<DOF>::set_brake_setup;
+    using ethercat::DriveLoop<DOF>::set_fault_reset_policy;
 
     /// Start the native CiA 402 disable sequence on the selected joints
     /// (SWITCHED_ON -> READY_TO_SWITCH_ON -> SWITCH_ON_DISABLED: drive power
@@ -68,6 +74,12 @@ class EtherCATControllerTestProbe : public ethercat::EtherCATController<DOF> {
         this->brake_state_mask_.store(static_cast<uint8_t>(mask & this->all_joints_mask()), std::memory_order_release);
     }
 
+    /// Stands in for the sequencing step's readiness publication on a loop that
+    /// never runs (a host rig without a bus).
+    void set_release_unready_joints_for_test(uint8_t joints) noexcept {
+        this->release_unready_joints_.store(joints, std::memory_order_relaxed);
+    }
+
     /// Shortens the quiesce attempt timeout (the 3×3 s wall clock otherwise).
     void set_quiesce_attempt_timeout_for_test(int64_t timeout_ns) noexcept {
         this->quiesce_attempt_timeout_ns_ = timeout_ns;
@@ -84,7 +96,7 @@ class EtherCATControllerTestProbe : public ethercat::EtherCATController<DOF> {
     void step_brake_requests_for_test(core::TriState motion_possible = core::TriState::UNDEFINED) {
         if (!this->mode_flags_) {
             // run_loop refuses to start without flags; the harness never calls run_loop.
-            this->mode_flags_ = std::make_shared<plem::core::ControlModeFlags>();
+            this->mode_flags_ = &harness_flags_;
         }
         if (brake_step_entry_hook_) {
             brake_step_entry_hook_();
@@ -94,36 +106,34 @@ class EtherCATControllerTestProbe : public ethercat::EtherCATController<DOF> {
 
   private:
     std::function<void()> brake_step_entry_hook_;
+    plem::core::ControlModeFlags harness_flags_;  // step_brake_requests_for_test's flags when none are wired
 };
 
-class EtherCATBusTestProbe : public ethercat::EtherCATBus {
+/// Read-only view of a Master's adopted setup. A view, not a Master subclass,
+/// so a test can keep observing a Master after handing off its ownership
+/// (~Master is not virtual). Read it only while the viewed Master is alive.
+class MasterTestProbe {
   public:
-    using ethercat::EtherCATBus::EtherCATBus;
+    explicit MasterTestProbe(const ethercat::Master& master) noexcept : master_(master) {}
 
-    /// What set_servo_config() / set_io_config() / set_startup_sdos() /
-    /// set_stored_sdos() / retain_pdo_mapping_storage() received, and whether an IO device factory
-    /// was injected: the pre-initialize injection surface.
+    /// What the last configure() or probe() adopted from its Master::Setup
+    /// (the retained storage also holds the layouts the bus scanned), and
+    /// whether an IO device factory was given.
     [[nodiscard]] const std::vector<ethercat::ServoInfo>& injected_servo_config() const noexcept {
-        return injected_servo_config_;
+        return master_.injected_servo_config_;
     }
     [[nodiscard]] const std::vector<ethercat::IOInfo>& injected_io_config() const noexcept {
-        return injected_io_config_;
-    }
-    [[nodiscard]] const std::vector<ethercat::SlaveSdos>& injected_startup_sdos() const noexcept {
-        return injected_startup_sdos_;
-    }
-    [[nodiscard]] const std::vector<ethercat::SlaveSdos>& injected_stored_sdos() const noexcept {
-        return injected_stored_sdos_;
-    }
-    [[nodiscard]] const std::vector<ethercat::SlaveExpectedIdentity>& injected_expected_identity() const noexcept {
-        return injected_expected_identity_;
+        return master_.injected_io_config_;
     }
     [[nodiscard]] const std::vector<std::shared_ptr<const void>>& retained_pdo_mapping_storage() const noexcept {
-        return retained_pdo_mapping_storage_;
+        return master_.retained_pdo_mapping_storage_;
     }
     [[nodiscard]] bool has_io_device_factory() const noexcept {
-        return static_cast<bool>(io_device_factory_);
+        return static_cast<bool>(master_.io_device_factory_);
     }
+
+  private:
+    const ethercat::Master& master_;
 };
 
 }  // namespace plem::fieldbus::test

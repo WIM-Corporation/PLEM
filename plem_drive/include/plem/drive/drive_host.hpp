@@ -4,7 +4,7 @@
 /// @file drive_host.hpp
 /// @brief DriveHost<N>, the drive-layer executor: N
 /// CiA 402 drives on one EtherCAT bus, commands in (cst Nm, csp rad, csv
-/// rad/s) / actuals out, no URDF, no torque stack. The RT loop (EtherCATController<N> with declared
+/// rad/s) / actuals out, no URDF, no torque stack. The RT loop (DriveLoop<N> with declared
 /// drive limits) owns the safety surface: limit → INTERNAL protective stop, WKC /
 /// command-freshness → EXTERNAL protective stop, forced brake engage, and the torque
 /// gate (motion ∧ all drives enabled ∧ ¬protective stop, else 0 Nm). The host owns
@@ -37,10 +37,10 @@
 #include <plem/core/result.hpp>
 #include <plem/core/threading/rt_thread_config.hpp>
 #include <plem/core/types/control_mode_flags.hpp>
+#include <plem/core/types/joint_exchange.hpp>
 #include <plem/core/types/joint_state.hpp>
-#include <plem/core/types/shared_joint_data.hpp>
-#include <plem/fieldbus/ethercat/bus.hpp>
-#include <plem/fieldbus/ethercat/controller.hpp>
+#include <plem/fieldbus/ethercat/drive_loop.hpp>
+#include <plem/fieldbus/ethercat/master.hpp>
 
 #include "plem/drive/models/drive_model_spec.hpp"
 
@@ -57,7 +57,7 @@ inline constexpr int64_t kCommandStaleTimeoutNs = 50'000'000;
 /// depend on N: a caller that erases N (the ROS layer's IDriveHost) names a
 /// single DriveHostParams.
 struct DriveHostParams {
-    int rt_priority = fieldbus::ethercat::ControllerConfig{}.rt_priority;  ///< the bus loop's default
+    int rt_priority = fieldbus::ethercat::DriveLoopConfig{}.rt_priority;  ///< the bus loop's default
     /// Default (nullopt) = the isolated CPU the kernel reports, if any.
     std::optional<core::threading::CpuAffinity> cpu_affinity{};
     /// The bench bootstrap (drive-model schema §6): let an unapproved model
@@ -82,15 +82,15 @@ class DriveHost {
         bool stopping = false;                ///< a ramp_stop() is running
         std::array<uint16_t, N> statusword{};
         /// The last cycle's working counter was complete: every slave in OP
-        /// (EtherCATController::process_data_complete).
+        /// (DriveLoop::process_data_complete).
         bool process_data_complete = false;
     };
 
-    /// Value gate → graph gate → ServoInfo carry → bus injection + initialize
+    /// Value gate → graph gate → ServoInfo carry → bus injection + configure
     /// (servo_count must equal N) → RT controller wiring. No thread starts.
     /// `bus` is the caller's (injected, never created here).
     [[nodiscard]] static core::Result<std::unique_ptr<DriveHost>> create(
-        const models::DriveModelSpec<N>& spec, std::shared_ptr<fieldbus::ethercat::EtherCATBus> bus,
+        const models::DriveModelSpec<N>& spec, std::shared_ptr<fieldbus::ethercat::Master> bus,
         const DriveHostParams& params);
 
     ~DriveHost();
@@ -132,7 +132,7 @@ class DriveHost {
     /// brakes engage; if the stop is not confirmed in time, every enabled drive gets Quick stop (they
     /// ramp down at their 0x6085 and end in 0x605A's state: 2 = Switch on
     /// disabled). Asynchronous: poll read() (stopping). On a bus with a cst axis,
-    /// or when nothing is released, it does disable(). EtherCATController::request_ramp_stop has
+    /// or when nothing is released, it does disable(). DriveLoop::request_ramp_stop has
     /// the timing.
     void ramp_stop();
 
@@ -190,11 +190,11 @@ class DriveHost {
     std::array<uint32_t, N> endless_encoder_resolution_{};  ///< 0 = bounded axis
     bool streams_torque_{true};                             ///< a cst axis on the bus (detail::drive_streams_torque)
     std::vector<std::string> pdo_mapping_digests_;
-    std::shared_ptr<fieldbus::ethercat::EtherCATBus> bus_;
+    std::shared_ptr<fieldbus::ethercat::Master> bus_;
     std::shared_ptr<core::ControlModeFlags> flags_;
-    std::shared_ptr<core::SharedJointData<N>> shared_;
+    std::shared_ptr<core::JointExchange<N>> exchange_;
     core::monitoring::MonitoringContext monitoring_;
-    std::unique_ptr<fieldbus::ethercat::EtherCATController<N>> controller_;
+    std::unique_ptr<fieldbus::ethercat::DriveLoop<N>> controller_;
     std::atomic<int64_t> last_write_ns_{0};
     bool started_{false};
     bool stopped_{false};

@@ -4,11 +4,11 @@
 
 """Timing report of a drive bus run: figures and a summary from its rt_raw.
 
-    python3 bench_report.py <bag_dir> <out_dir>                # both steps: needs ROS 2 + plem_rt_msgs
-    python3 bench_report.py export <bag_dir> <cycles.csv.gz>   # needs ROS 2 + plem_rt_msgs
+    python3 bench_report.py <bag_dir> <out_dir>                # both steps: needs ROS 2 + plem_msgs
+    python3 bench_report.py export <bag_dir> <cycles.csv.gz>   # needs ROS 2 + plem_msgs
     python3 bench_report.py report <cycles.csv.gz> <out_dir>   # numpy + matplotlib only
 
-`export` flattens the bag's /<bus>/rt_raw batches (plem_rt_msgs/RtRawBatch)
+`export` flattens the bag's /<bus>/rt_raw batches (plem_msgs/RtRawBatch)
 into one row per RT cycle. `report` writes summary.json and three SVG figures.
 With a bag and a folder, it does both and keeps cycles.csv.gz in that folder.
 
@@ -68,7 +68,7 @@ def cycle_rows(m):
 def export(bag: str, out: str) -> None:
     from rclpy.serialization import deserialize_message
     from rosbag2_py import ConverterOptions, SequentialReader, StorageOptions
-    from plem_rt_msgs.msg import RtRawBatch
+    from plem_msgs.msg import RtRawBatch
 
     reader = SequentialReader()
     reader.open(StorageOptions(uri=bag, storage_id=""), ConverterOptions("", ""))

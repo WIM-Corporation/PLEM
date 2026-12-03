@@ -175,6 +175,53 @@ TEST(PdoLayoutValidation, EmptyLayoutWithAxesIsRejectedForMissingRoles) {
     EXPECT_TRUE(mentions(message, "0x6040")) << message;
 }
 
+// ABSENT mode objects (a drive with no 0x6060/0x6061, mode selected another way)
+
+namespace {
+
+// minimal_single_axis() without the two Modes-of-operation objects.
+Layout layout_without_mode_objects(bool with_torque_target = true) {
+    std::vector<PdoEntryMapping> rx{{0x6040, 0, 16}};
+    if (with_torque_target) {
+        rx.push_back({0x6071, 0, 16});
+    }
+    std::vector<PdoEntryMapping> tx{{0x6041, 0, 16}, {0x6064, 0, 32}, {0x606C, 0, 32}, {0x6077, 0, 16}};
+    return Layout({{0, true, {}}, {1, false, {}}, {2, true, {{0x1600, rx}}, true}, {3, false, {{0x1A00, tx}}}});
+}
+
+AxisPdoRequirements absent_axis() {
+    AxisPdoRequirements req = axis(0);
+    req.mode_objects_absent = true;
+    return req;
+}
+
+}  // namespace
+
+TEST(PdoLayoutValidation, AbsentModeObjectsAreNotRequiredOfTheLayout) {
+    EXPECT_EQ(check(layout_without_mode_objects(), {absent_axis()}), "");
+}
+
+TEST(PdoLayoutValidation, ModeObjectsStayRequiredUnlessDeclaredAbsent) {
+    // Same layout, flag off: the validator still demands 0x6060. The flag alone
+    // changes the outcome.
+    const std::string message = check(layout_without_mode_objects(), {axis(0)});
+    EXPECT_TRUE(mentions(message, "0x6060")) << message;
+}
+
+TEST(PdoLayoutValidation, AbsentModeObjectsStillRequireEveryOtherRole) {
+    // Without the declared mode's own target (CST 0x6071) the axis is still refused.
+    const std::string no_target = check(layout_without_mode_objects(false), {absent_axis()});
+    EXPECT_TRUE(mentions(no_target, "0x6071")) << no_target;
+
+    // Without the controlword too.
+    Layout no_controlword({{0, true, {}},
+                           {1, false, {}},
+                           {2, true, {{0x1600, std::vector<PdoEntryMapping>{{0x6071, 0, 16}}}}, true},
+                           {3, false, {{0x1A00, tx_min(0)}}}});
+    const std::string message = check(no_controlword, {absent_axis()});
+    EXPECT_TRUE(mentions(message, "0x6040")) << message;
+}
+
 // Structural rules (layout-wide)
 
 TEST(PdoLayoutValidation, RejectsNullListsWithNonZeroCounts) {
@@ -392,6 +439,34 @@ TEST(PdoLayoutValidation, VendorEntriesCountInTheBitAccumulation) {
     vendor_plus_gap.insert(vendor_plus_gap.begin(), {0x3000, 0, 4});
     Layout realigned({{2, true, {{0x1600, rx_min(0)}}}, {3, false, {{0x1A00, vendor_plus_gap}}}});
     EXPECT_EQ(check(realigned, {axis(0)}), "");
+}
+
+TEST(PdoLayoutValidation, RejectsTheDigitalOutputsInAnOutputPdoOnAnyChannel) {
+    // CiA 402 0x60FE (digital outputs) in an output PDO: the frame carries it
+    // every cycle, and a drive may couple a brake output to it. Refused as a
+    // structural defect, so with or without axes (declared and scanned).
+    struct Row {
+        uint16_t index;
+        uint8_t subindex;
+        const char* address;
+    };
+    for (const Row& row : {Row{0x60FE, 1, "0x60fe:01"}, Row{0x60FE, 2, "0x60fe:02"}, Row{0x68FE, 1, "0x68fe:01"}}) {
+        SCOPED_TRACE(row.address);
+        Layout layout({{2, true, {{0x1600, concat(rx_min(0), {{row.index, row.subindex, 32}})}}},
+                       {3, false, {{0x1A00, tx_min(0)}}}});
+        for (const auto& axes : {std::vector<AxisPdoRequirements>{}, std::vector<AxisPdoRequirements>{axis(0)}}) {
+            const std::string message = check(layout, axes);
+            EXPECT_TRUE(mentions(message, row.address)) << message;
+            EXPECT_TRUE(mentions(message, "digital outputs")) << message;
+            EXPECT_TRUE(mentions(message, "remove the entry")) << message;
+        }
+    }
+}
+
+TEST(PdoLayoutValidation, AcceptsTheDigitalOutputsInAnInputPdo) {
+    // Reading the outputs back writes nothing.
+    Layout layout({{2, true, {{0x1600, rx_min(0)}}}, {3, false, {{0x1A00, concat(tx_min(0), {{0x60FE, 1, 32}})}}}});
+    EXPECT_EQ(check(layout, {axis(0)}), "");
 }
 
 TEST(PdoLayoutValidation, BitOffsetsRestartAtEachSyncManager) {

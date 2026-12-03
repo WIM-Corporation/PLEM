@@ -56,7 +56,7 @@ core::Result<void> check_slaves(std::span<const models::SlaveSpec> slaves, std::
         // create() materializes from this value (one rule set).
         // sync_count 0 is the scanned policy for the slave (no graph is
         // materialized; the bus reads the mapping from the master at
-        // initialize and checks it with that same validator).
+        // configure() and checks it with that same validator).
         if (const auto over = first_capacity_excess(slave.pdo_mapping)) {
             // The established wording: `.sync_count` on the layout, `pdo_mapping syncs[…]` below it.
             return core::Result<void>::error(where + ".pdo_mapping" + (over->field == "sync_count" ? "." : " ") +
@@ -104,7 +104,7 @@ core::Result<void> check_axes(std::span<const models::AxisSpec> axes, std::strin
         if (!fieldbus::mode_display_timing_declared(axis.mode_display_timing)) {
             return core::Result<void>::error(
                 (where + ".mode_display_timing (" + std::to_string(static_cast<int>(axis.mode_display_timing)) +
-                 ") is neither PRE_ENABLE nor POST_ENABLE — declare it (no default exists)"));
+                 ") is not PRE_ENABLE, POST_ENABLE or ABSENT — declare it (no default exists)"));
         }
         // Mandatory declaration, no fallback: an absent profile means the axis
         // never declared its cia402_profile; an invalid one (duplicate/invalid

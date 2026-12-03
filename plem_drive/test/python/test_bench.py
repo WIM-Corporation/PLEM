@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from plem_rt_msgs.msg import RtEvent
+from plem_msgs.msg import RtEvent
 
 _spec = importlib.util.spec_from_file_location(
     "plem_drive_bench", os.environ["PLEM_DRIVE_BENCH_SCRIPT"]

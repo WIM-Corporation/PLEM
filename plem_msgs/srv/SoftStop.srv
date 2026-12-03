@@ -1,0 +1,35 @@
+# Soft stop of a hold-to-run move (/{robot_id}/plem/soft_stop) — the server asks the controller thread to
+# decelerate along the current reference instead of cancelling the trajectory outright.
+# REQUEST issues a handle (boot_id, epoch, request_id); every other op sends that handle back and is refused
+# with message STALE_HANDLE, and no effect, when it does not belong to the running controller.
+# phase: IDLE | DECELERATING | HOLDING. outcome: NONE | RETURNED | CANCEL_FALLBACK | ENDED_BY_SAFETY |
+# PROTECTIVE_STOP_RAISED. jerk_source: MEASURED_ENVELOPE | DEFAULT_RAMP. reason: a short code naming why.
+uint8 REQUEST=0
+uint8 WITHDRAW=1
+uint8 NOTIFY_HOLD=2
+uint8 QUERY=3
+uint8 op
+uint64 boot_id
+uint16 epoch
+uint32 request_id
+float64[] q_goal  # REQUEST: the trajectory's last point
+---
+bool ok
+string message    # empty on success; UNSUPPORTED, STALE_HANDLE, BUSY, INVALID, CONSUMED, STATUS_UNREADABLE
+                  # STATUS_UNREADABLE: the op itself may have succeeded, but the status could not be read and is the default
+uint64 boot_id
+uint16 epoch
+uint32 request_id
+uint64 revision
+uint32 verdict_id
+bool accepted
+string verdict_reason
+uint32 episode_id
+string phase
+string outcome
+string reason
+bool settled
+bool synced
+float64 t_plan
+float64[] q_end
+string jerk_source

@@ -13,7 +13,7 @@
 namespace plem::fieldbus::ethercat {
 
 /// Capacity of the one domain-registration array the bus hands to every
-/// device (`EtherCATBus::configure_PDOs`). `ecrt_domain_reg_pdo_entry_list`
+/// device (`Master::configure_PDOs`). `ecrt_domain_reg_pdo_entry_list`
 /// reads a zero-terminated list, so the last slot belongs to the terminator:
 /// a filler must stop at `kMaxDomainRegs - 1` entries.
 inline constexpr uint32_t kMaxDomainRegs = 128;
@@ -31,7 +31,7 @@ struct PDOEntryDefinition {
 };
 
 /// One EtherCAT slave on the bus. This is the IO-device extension point: the
-/// bus and controller call an IO device only through this base, its virtuals
+/// bus and DriveLoop call an IO device only through this base, its virtuals
 /// and position() (built by an IODeviceFactory). DeviceServo derives from it
 /// for the slave-config and PDO-registration plumbing; the bus holds servos as
 /// DeviceServo, never dispatches them through this base.
@@ -53,7 +53,7 @@ class DeviceBase {
 
     // PDO Functions (EtherCAT-specific)
     /// Adds this device's entries to the domain registration list. A refusal
-    /// names its cause; initialize() refuses with it, naming the slave.
+    /// names its cause; configure() refuses with it, naming the slave.
     virtual core::Result<void> register_PDOs(ec_pdo_entry_reg_t* domain_regs, uint32_t& domain_index) = 0;
 
     // Bus hooks. Each one is a no-op unless a device overrides it.
@@ -61,7 +61,7 @@ class DeviceBase {
     /// Once per device, after the domain's entry list is registered and
     /// before the servo startup SDOs and activation: entries registered one
     /// at a time, the device's own startup SDOs. A refusal names its cause;
-    /// initialize() refuses with it, naming the slave.
+    /// configure() refuses with it, naming the slave.
     virtual core::Result<void> configure_after_domain(ec_domain_t* /*domain*/) {
         return core::Result<void>::ok();
     }

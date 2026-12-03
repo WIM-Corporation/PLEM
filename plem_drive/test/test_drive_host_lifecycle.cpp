@@ -35,7 +35,7 @@
 #include <plem/core/monitoring/event.hpp>
 #include <plem/core/timing/timespec.hpp>
 #include <plem/core/types/control_mode_flags.hpp>
-#include <plem/fieldbus/ethercat/bus.hpp>
+#include <plem/fieldbus/ethercat/master.hpp>
 #include <plem/fieldbus/test/cia402_drive_sim.hpp>
 #include <plem/fieldbus/test/fake_ecrt.hpp>
 
@@ -66,9 +66,8 @@ class DriveHostLifecycle : public ::testing::Test {
     }
 
     static std::unique_ptr<DriveHost<1>> make_host() {
-        auto created =
-            DriveHost<1>::create(test::make_n_drives<1>(), std::make_shared<fieldbus::ethercat::EtherCATBus>(0),
-                                 DriveHostParams{.rt_priority = 1});
+        auto created = DriveHost<1>::create(test::make_n_drives<1>(), std::make_shared<fieldbus::ethercat::Master>(0),
+                                            DriveHostParams{.rt_priority = 1});
         EXPECT_TRUE(created) << created.message();
         return created ? std::move(created).value() : nullptr;
     }
@@ -235,7 +234,7 @@ class DriveHostWithAnsweringDrive : public DriveHostLifecycle {
         DriveHostLifecycle::SetUp();
         auto spec = test::make_n_drives<1>();
         test::set_mode(spec, 0, fieldbus::OperationMode::CYCLIC_SYNC_POSITION);
-        auto created = DriveHost<1>::create(spec, std::make_shared<fieldbus::ethercat::EtherCATBus>(0),
+        auto created = DriveHost<1>::create(spec, std::make_shared<fieldbus::ethercat::Master>(0),
                                             DriveHostParams{.rt_priority = 1});
         ASSERT_TRUE(created) << created.message();
         host_ = std::move(created).value();

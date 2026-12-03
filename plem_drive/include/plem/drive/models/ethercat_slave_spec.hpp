@@ -56,7 +56,7 @@ struct SyncManagerAssignmentSpec {
 /// @brief A slave's complete sync-manager / PDO configuration, value-owned.
 /// sync_count == 0 is the scanned policy (a model's `kPdoLayout = nullptr`,
 /// a file's `pdo_mapping: scanned`): no graph is materialized and the bus
-/// reads the slave's mapping from the master at initialize.
+/// reads the slave's mapping from the master at configure().
 struct SlavePdoMappingSpec {
     /// Storage capacity of this value spec: how many SyncManagerAssignmentSpecs a
     /// model may declare (the shipped shapes use SM 0..3). Not the master's
@@ -190,6 +190,10 @@ struct AxisSpec {
     /// (ServoInfo::position_before_enable_index); 0 = none. Declared by a
     /// robot model; a drive model file does not carry it.
     uint16_t position_before_enable_index = 0;
+    /// The drive reads 0x6064 as 0 until it has loaded its position
+    /// (ServoInfo::position_reads_zero_until_loaded). Declared by a robot
+    /// model; a drive model file does not carry it.
+    bool position_reads_zero_until_loaded = false;
     constexpr bool operator==(const AxisSpec&) const = default;
 };
 

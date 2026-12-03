@@ -7,7 +7,7 @@
 #include <memory>
 #include <string>
 
-#include <plem_rt_msgs/srv/set_control_command.hpp>
+#include <plem_msgs/srv/set_control_command.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <plem/core/result.hpp>
@@ -15,7 +15,7 @@
 namespace plem::drive::ros {
 
 /**
- * @brief ROS 2 service server for plem_rt_msgs::srv::SetControlCommand
+ * @brief ROS 2 service server for plem_msgs::srv::SetControlCommand
  *
  * Binds the four boolean request flags to caller-supplied callbacks, so the
  * host decides what each flag does. The drive bus maps them onto its
@@ -43,7 +43,7 @@ namespace plem::drive::ros {
  */
 class ControlCommandService {
   public:
-    using SetControlCommand = plem_rt_msgs::srv::SetControlCommand;
+    using SetControlCommand = plem_msgs::srv::SetControlCommand;
     /// @brief Requests a recovery attempt. Confirms nothing.
     using ResetErrorCallback = std::function<void()>;
     /// @brief Carries out one command flag; its error message reaches the caller verbatim.

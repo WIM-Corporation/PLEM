@@ -70,8 +70,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
-from plem_drive_msgs.msg import DriveStatus
-from plem_rt_msgs.msg import RtEvent
+from plem_msgs.msg import DriveStatus, RtEvent
 from plem.drive.cia402 import RESTING, state
 from plem.drive.cli.run import (
     BENCH_NAMESPACE,
@@ -1621,9 +1620,8 @@ class Bench:
         from rclpy.executors import SingleThreadedExecutor
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
         from rclpy.signals import SignalHandlerOptions
-        from plem_drive_msgs.msg import DriveInfo, DriveStatus
-        from plem_rt_msgs.msg import RtRawBatch
-        from plem_rt_msgs.srv import SetControlCommand
+        from plem_msgs.msg import DriveInfo, DriveStatus, RtRawBatch
+        from plem_msgs.srv import SetControlCommand
         from sensor_msgs.msg import JointState
         from std_msgs.msg import Float64MultiArray
 

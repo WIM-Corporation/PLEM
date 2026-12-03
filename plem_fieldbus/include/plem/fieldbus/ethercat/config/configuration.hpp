@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -369,6 +370,39 @@ inline constexpr uint16_t kMaxCia402Channels = 8;
     return od_offset % 0x800 == 0 && od_offset / 0x800 < kMaxCia402Channels;
 }
 
+/// @brief Is the index the CiA 402 digital outputs object (0x60FE) of any
+/// channel (0x60FE, 0x68FE, ... 0x98FE)? A drive may couple a brake output to
+/// these outputs, so a write can release a brake while the drive is not
+/// enabled. The bus refuses a startup or stored SDO list naming them
+/// (validate_bus_configuration) and an output PDO mapping them
+/// (validate_pdo_mapping, declared and scanned layouts); a brake driven through
+/// them is not supported. IO devices that reserve their own SDOs are outside
+/// these checks.
+[[nodiscard]] inline constexpr bool is_cia402_digital_outputs(uint16_t index) noexcept {
+    return index >= 0x6000 && index < 0x6000 + kMaxCia402Channels * 0x800 && index % 0x800 == 0x0FE;
+}
+
+/// @brief Is the index a PDO mapping (0x1600–0x17FF, 0x1A00–0x1BFF) or
+/// sync-manager PDO assignment (0x1C10–0x1C2F, SM0..SM31) object? ecrt.h
+/// reserves these to the master's own configuration ("should not be
+/// configured with" ecrt_slave_config_sdo); they are PDO configuration, not a
+/// stored setting.
+[[nodiscard]] inline constexpr bool is_pdo_configuration_object(uint16_t index) noexcept {
+    return (index >= 0x1600 && index <= 0x17FF) || (index >= 0x1A00 && index <= 0x1BFF) ||
+           (index >= 0x1C10 && index <= 0x1C2F);
+}
+
+/// @brief Is the index an object the core owns on every servo slave? The PDO
+/// configuration objects (is_pdo_configuration_object), which the master
+/// configures from the declared layout, and the sync-manager parameters
+/// (0x1C32, 0x1C33), which the DC fields declare (with DC on, the bus writes
+/// 0x1C32:02 itself for a slave declaring dc_write_cycle_time). A startup SDO
+/// on one would be a second source: Step 0 (validate_bus_configuration)
+/// refuses it. An address check: it checks no vendor object's effect.
+[[nodiscard]] inline constexpr bool is_core_owned_slave_object(uint16_t index) noexcept {
+    return is_pdo_configuration_object(index) || index == 0x1C32 || index == 0x1C33;
+}
+
 [[nodiscard]] inline std::string dump(const AxisFactors& c) {
     std::ostringstream ss;
     ss << "AxisFactors{torque=" << static_cast<int>(c.torque.unit) << "{counts_per_unit=" << c.torque.counts_per_unit
@@ -389,14 +423,14 @@ struct ServoInfo {
     bool flip = false;
     Pulse joint_offset;
 
-    // The drive torque clamp at the output, Nm. Unlike the fields with no
-    // default, an undeclared clamp is ±200 Nm; set both for the drive at hand
-    // (the drive layer always does, from the file's limits).
-    double max_torque_nm = 200.0;
-    double min_torque_nm = -200.0;
+    // The drive torque clamp at the output, Nm. No default: an undeclared
+    // bound is NaN, which is_valid() refuses (the drive layer sets both from
+    // the file's limits, the robot tier from the URDF effort limits).
+    double max_torque_nm = std::numeric_limits<double>::quiet_NaN();
+    double min_torque_nm = std::numeric_limits<double>::quiet_NaN();
 
     // Distributed-clocks drive properties (ESI/SDO-derived model constants).
-    // 0 = not registered: enabling DC then fails fast at bus initialize();
+    // 0 = not registered: enabling DC then fails fast at bus configure();
     // an activation word or latch cycle is never guessed for an unverified
     // drive model.
     uint16_t dc_assign_activate = 0;  ///< ESI Dc/OpMode AssignActivate word (e.g. 0x0300 = SYNC0)
@@ -410,28 +444,27 @@ struct ServoInfo {
     /// @brief Model-declared CiA 402 requested-transition profile (mandatory;
     /// see cia402_profile.hpp for the scope + no-fallback contract). Injected
     /// by value into DeviceServo → ServoStateMachine; an empty (undeclared)
-    /// profile is rejected fail-fast at EtherCATBus::initialize() before any
+    /// profile is rejected fail-fast at Master::configure() before any
     /// hardware contact.
     Cia402TransitionProfile cia402_profile{};
 
     /// @brief Declared CiA 402 mode of operation: the 0x6060 command byte the
-    /// device sends every cycle, and the value the controller's admission
+    /// device sends every cycle, and the value DriveLoop's admission
     /// gates compare the 0x6061 display against (release readiness,
-    /// all_drives_enabled, the in-service mismatch trip). Default CST.
-    /// is_valid() accepts CST, CSP and CSV
+    /// all_drives_enabled, the in-service mismatch trip). Mandatory: NO_MODE
+    /// is the absence sentinel. is_valid() accepts CST, CSP and CSV
     /// (operation_mode_supported) and rejects anything else, fail-fast at
-    /// EtherCATBus::initialize() before any hardware contact.
-    OperationMode modes_of_operation = OperationMode::CYCLIC_SYNC_TORQUE;
+    /// Master::configure() before any hardware contact.
+    OperationMode modes_of_operation = OperationMode::NO_MODE;
 
     /// @brief When the drive first reports the declared mode on 0x6061 (see
     /// ModeDisplayTiming). Mandatory; UNDECLARED fails is_valid(). Read by the
-    /// controller's release admission only; all_drives_enabled and the
+    /// DriveLoop's release admission only; all_drives_enabled and the
     /// in-service mismatch trip check the display strictly regardless.
     ModeDisplayTiming mode_display_timing = ModeDisplayTiming::UNDECLARED;
 
     // Multi-axis drive addressing. A single EtherCAT slave may host more than
-    // one CiA 402 axis (e.g. two joints on one slave). Both defaults mean one
-    // axis per slave.
+    // one CiA 402 axis (e.g. two joints on one slave).
 
     /// @brief CiA 402 object-dictionary channel offset added to every standard
     /// CiA 402 PDO index this axis registers.
@@ -441,19 +474,19 @@ struct ServoInfo {
     /// 0x6840. 0 = channel 1, the first (or only) axis on the slave.
     uint16_t od_offset = 0;
 
-    /// @brief Bus position of the slave hosting this axis (0..65535); -1 = derive
-    /// from the servo's index in the servo list (one axis per slave).
+    /// @brief Bus position of the slave hosting this axis (0..65535).
+    /// Mandatory: -1 is the absence sentinel is_valid() refuses (it is never
+    /// derived from the servo's index).
     ///
-    /// Two axes sharing a slave resolve to the same effective ring position
-    /// (declared, or derived from the index when negative) and differ only by
-    /// od_offset. Explicit rather than computed, because the joint→(slave,
+    /// Two axes sharing a slave carry the same ring position and differ only
+    /// by od_offset. Explicit rather than computed, because the joint→(slave,
     /// channel) map is a per-model wiring fact, not something the bus can infer.
     int32_t slave_position = -1;
 
     /// @brief The slave's PDO policy (pdo_layout.hpp): a declared
     /// sync-manager / PDO mapping the bus writes at PREOP, or null = scanned:
     /// the bus reads the slave's current mapping from the master at
-    /// initialize() Step 3 (after the master is requested, before any device)
+    /// configure() Step 3 (after the master is requested, before any device)
     /// and uses that instead. Either way the bus registers only the standard
     /// entries the layout maps.
     ///
@@ -466,7 +499,7 @@ struct ServoInfo {
     /// Applied once per slave in PREOP; a scanned slave is never written.
     /// Every axis of a slave must point to the same layout object: all
     /// scanned (null) or all declaring one object. Disagreement is refused at
-    /// initialize() (see SlavePdoMapping). The declaration must outlive the
+    /// configure() (see SlavePdoMapping). The declaration must outlive the
     /// bus; model declarations use static constexpr storage.
     const SlavePdoMapping* pdo_mapping = nullptr;
 
@@ -508,13 +541,40 @@ struct ServoInfo {
     /// as without it.
     uint16_t position_before_enable_index = 0;
 
+    /// @brief The drive reports 0x6064 as exactly 0 from boot until it has
+    /// loaded its absolute position, then the true position in one step (a
+    /// drive-family property). Such an axis counts as loaded once its slave is
+    /// in OP, its statusword is past NOT_READY_TO_SWITCH_ON and its own 0x6064
+    /// word is nonzero, and as unloaded again whenever its slave is out of OP or
+    /// it reports NOT_READY_TO_SWITCH_ON (a reboot). A release is admitted only
+    /// for a loaded axis whose 0x6064 word is also nonzero in the frame the
+    /// release is judged on (DeviceServo::position_loaded,
+    /// DeviceServo::position_reported), so a drive that reboots while its slave
+    /// stays in OP and comes back at rest without showing NOT_READY_TO_SWITCH_ON
+    /// is refused while it reads 0, although its load stays latched. A refused
+    /// axis reports like any other readiness refusal (MODES_OF_OPERATION_MISMATCH,
+    /// raw statusword and display). While it reads 0 the published joint position
+    /// holds the last one this run, or 0.0 before any (DeviceServo::position_reported),
+    /// so a 0 word no longer trips the drive-layer position limit; the CSP
+    /// reference and the 0x607A mirror still read the raw word, and an rt_raw
+    /// sample shows the held value. What it does not cover: an axis whose true
+    /// word is exactly 0 is refused for as long as it reads 0, loaded or not;
+    /// the load is checked only when a release is judged, so a drive that
+    /// reboots in OP once its release walk has started, or while it is
+    /// released, is not caught by this check. Limit: a drive that does not
+    /// declare this gets no hold; if its slave leaves OP and its input image
+    /// reads 0, the published position decodes that 0. Excludes
+    /// position_before_enable_index, whose drive keeps 0 until its first
+    /// enable. Default false: the position is trusted as read.
+    bool position_reads_zero_until_loaded = false;
+
     /// @brief Validate servo info
     /// @return true if all parameters are physically valid
     ///
     /// Torque limits must be finite as well as ordered: an infinite bound is
-    /// ordered (min < max) yet leaves the set_command() clamp with no effective
-    /// cap. NaN bounds already fail the `<` comparison; the isfinite checks add
-    /// the inf case. The band must hold 0: a stop's zero torque command goes
+    /// ordered (min < max) yet leaves the set_target_torque() clamp with no effective
+    /// cap. NaN bounds (the undeclared default) already fail the `<` comparison;
+    /// the isfinite checks add the inf case. The band must hold 0: a stop's zero torque command goes
     /// through the same clamp.
     /// od_offset must land on the CiA 402 multi-axis channel grid (channels
     /// 1..kMaxCia402Channels): an arbitrary offset would silently register PDO
@@ -527,16 +587,20 @@ struct ServoInfo {
     /// admission reads it, and an undeclared (or unknown-numbered) drive would
     /// be admitted under a reporting timing it never stated.
     /// pdo_mapping is not checked here: null is the scanned policy (see the
-    /// field), and a declared layout is validated at initialize() Step 0.
+    /// field), and a declared layout is validated at configure() Step 0.
     /// fault_reset_pulse_ms is capped at kMaxFaultResetPulseMs.
     /// An endless axis carries no joint_offset: its count is the drive's own.
+    /// position_reads_zero_until_loaded excludes position_before_enable_index:
+    /// that drive keeps 0x6064 at 0 until its first enable, which a release
+    /// waiting for a nonzero word would never reach.
     [[nodiscard]] bool is_valid() const noexcept {
         return axis_factors_valid(factors) && vendor_id != 0 && product_code != 0 && std::isfinite(min_torque_nm) &&
                std::isfinite(max_torque_nm) && min_torque_nm < max_torque_nm && min_torque_nm <= 0.0 &&
-               max_torque_nm >= 0.0 && od_offset_on_channel_grid(od_offset) && slave_position >= -1 &&
+               max_torque_nm >= 0.0 && od_offset_on_channel_grid(od_offset) && slave_position >= 0 &&
                slave_position <= 0xFFFF && operation_mode_supported(modes_of_operation) &&
                mode_display_timing_declared(mode_display_timing) && fault_reset_pulse_ms <= kMaxFaultResetPulseMs &&
-               (!position_endless || joint_offset.value() == 0);
+               (!position_endless || joint_offset.value() == 0) &&
+               (!position_reads_zero_until_loaded || position_before_enable_index == 0);
     }
 
     /// @brief Generate human-readable dump of servo info
@@ -555,16 +619,22 @@ struct ServoInfo {
            << ", pdo_mapping=" << (pdo_mapping ? "declared" : "scanned") << ", error_code_pdo=0x" << std::hex
            << error_code_pdo.index << std::dec << ", fault_reset_pulse_ms=" << fault_reset_pulse_ms
            << ", position_endless=" << (position_endless ? "true" : "false") << ", position_before_enable_index=0x"
-           << std::hex << position_before_enable_index << std::dec << "}";
+           << std::hex << position_before_enable_index << std::dec
+           << ", position_reads_zero_until_loaded=" << (position_reads_zero_until_loaded ? "true" : "false") << "}";
         return ss.str();
     }
 };
 
-/// @brief One IO slave's identity. The device itself comes from the injected
-/// IODeviceFactory (io_device_factory.hpp).
+/// @brief One IO slave's identity and ring position. The device itself comes
+/// from the injected IODeviceFactory (io_device_factory.hpp). The position is
+/// the caller's (the bus does not place IO after the servos): configure()
+/// refuses one that hosts a servo axis or another IO slave.
 struct IOInfo {
     uint32_t vendor_id;
     uint32_t product_code;
+    /// Mandatory: -1 is the absence sentinel configure() refuses, as it does a
+    /// position outside 0..0xFFFF.
+    int32_t slave_position = -1;
 };
 
 /**
@@ -589,10 +659,10 @@ struct StartupSdo {
 /**
  * @brief One servo slave's SDO list keyed by ring position, in list order.
  *
- * As startup SDOs (EtherCATBus::set_startup_sdos) these are writes: order and
+ * As startup SDOs (Master::Setup::startup_sdos) these are writes: order and
  * repetition are data (a slave may write the same entry twice), the bus
  * reserves them as listed and never merges or sorts, and across slaves the
- * master gives no total order. As stored SDOs (EtherCATBus::set_stored_sdos,
+ * master gives no total order. As stored SDOs (Master::Setup::stored_sdos,
  * drive-model schema §4.9) each is an expectation: `size` bytes, compared
  * little-endian with `value`; the bus reads them before activation and warns
  * on a difference, it never writes them.
@@ -632,7 +702,7 @@ static_assert(std::is_trivially_copyable_v<SlaveIdentity>,
 
 /**
  * @brief A servo slave's expected identity keyed by ring position (the
- * SlaveSdos shape), EtherCATBus::set_expected_slave_identity.
+ * SlaveSdos shape), Master::Setup::expected_identity.
  */
 struct SlaveExpectedIdentity {
     uint32_t slave_position = 0;
@@ -640,7 +710,7 @@ struct SlaveExpectedIdentity {
 };
 
 /**
- * @brief EtherCATBus::initialize() Step 0: the injected configuration checked
+ * @brief Master::configure() Step 0: the injected configuration checked
  * before any master contact. ok = accepted; otherwise an error naming the first defect,
  * naming the servo (list index) or slave position.
  *
@@ -649,10 +719,12 @@ struct SlaveExpectedIdentity {
  * across servos, unique (slave, channel) pairs and one identity, one DC
  * setting and one PDO layout object per slave; each declared PDO layout
  * against every axis it hosts (validate_pdo_mapping; a scanned slave is
- * checked at Step 3, after the scan); every startup/stored SDO list and
- * expected identity names a servo slave, every SDO a 1/2/4-byte value that
- * fits. An invalid map would let servo_conversions fabricate a 0 command
- * every cycle with no warning. Absent config is not checked here (initialize
+ * checked at Step 3, after the scan) and for an output sync manager with the
+ * watchdog enabled (losing the master must stop the drive); every
+ * startup/stored SDO list and expected identity names a servo slave, every SDO
+ * a 1/2/4-byte value that fits; no startup SDO on a core-owned object
+ * (is_core_owned_slave_object). An invalid map would let servo_conversions fabricate a 0 command
+ * every cycle with no warning. Absent config is not checked here (configure()
  * refuses it on its own).
  */
 [[nodiscard]] core::Result<void> validate_bus_configuration(const std::vector<ServoInfo>& servos,

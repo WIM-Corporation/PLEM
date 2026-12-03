@@ -19,31 +19,30 @@ namespace plem::fieldbus::ethercat {
 // decisions in brake_logic.hpp. Templated so the ordering itself is testable
 // with scripted fakes (two-sample toggles are non-deterministic on the
 // fake-master harness); the only production instantiation lives in
-// controller.cpp (real ControlModeFlags / std::atomic masks / inline apply;
+// drive_loop.cpp (real ControlModeFlags / std::atomic masks / inline apply;
 // no virtuals, no std::function, no allocation).
 
 /// @brief Per-cycle inputs of one brake cycle step
 struct BrakeCycleInputs {
-    core::TriState motion_possible{core::TriState::UNDEFINED};  ///< EtherCATBus::motion_possible()
+    core::TriState motion_possible{core::TriState::UNDEFINED};  ///< Master::motion_possible()
     /// Release-admission sample for this cycle (the request leg's
     /// consume-time re-check; a close landing mid-cycle is applied from the
     /// next cycle at the latest).
     bool release_admission_closed{false};
-    /// In-service trip onset (mode trip or enable loss) detected by the
-    /// previous sequencing step (see BrakeControlInputs::mode_trip); the
-    /// controller hands it over once and
+    /// A new stop cause since the previous step (the causes are listed on
+    /// DriveLoop::stop_trigger_pending_); DriveLoop hands it over once and
     /// clears it. Control leg only: the request leg sees its consequence
     /// through the control decision's engage_pending, as for any trigger.
-    bool mode_trip{false};
+    bool stop_trigger{false};
 };
 
-/// @brief Production MasksLike: references to the controller's atomic
+/// @brief Production MasksLike: references to DriveLoop's atomic
 /// request masks and busy mirror (release/engage/busy member names are the
 /// template contract).
 struct BrakeRequestMaskRefs {
     std::atomic<uint8_t>& release;
     std::atomic<uint8_t>& engage;
-    /// Settled-mirror (controller brake_operation_busy_mask_): the consume must
+    /// Settled-mirror (DriveLoop brake_operation_busy_mask_): the consume must
     /// publish a bit here before clearing it from the request mask.
     std::atomic<uint8_t>& busy;
 };
@@ -73,7 +72,7 @@ struct BrakeRequestMaskRefs {
 ///                   level; mode identity does not come from flags)
 /// @tparam ModeLike callable `CommittedModeSample()` returning the committed
 ///                   mode. Production reads the mode state machine's CAS word
-///                   through the controller's probe, so motion and the protective stop
+///                   through DriveLoop's probe, so motion and the protective stop
 ///                   recovery lane come from one load. Sampled once, after the
 ///                   consume.
 /// @tparam ReadyLike callable `uint8_t(uint8_t consumed_release) noexcept`:
@@ -98,7 +97,7 @@ template <typename FlagsLike, typename ModeLike, typename ReadyLike, typename Ma
 
     const BrakeControlDecision control = decide_control_brake({.motion_possible = inputs.motion_possible,
                                                                .protective_stop_active = protective_stop_first,
-                                                               .mode_trip = inputs.mode_trip},
+                                                               .stop_trigger = inputs.stop_trigger},
                                                               state, all_joints_mask);
     for (size_t i = 0; i < control.count; ++i) {
         apply(control.effects[i]);

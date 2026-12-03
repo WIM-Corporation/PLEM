@@ -25,8 +25,7 @@ find_package(nlohmann_json REQUIRED)  # plem drive check prints JSON (header-onl
 find_package(ament_cmake_python REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
-find_package(plem_drive_msgs REQUIRED)
-find_package(plem_rt_msgs REQUIRED)
+find_package(plem_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(controller_interface REQUIRED)
@@ -124,7 +123,7 @@ target_include_directories(plem_drive_ros PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
 target_include_directories(plem_drive_ros PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-ament_target_dependencies(plem_drive_ros rclcpp rclcpp_lifecycle plem_drive_msgs plem_rt_msgs std_msgs
+ament_target_dependencies(plem_drive_ros rclcpp rclcpp_lifecycle plem_msgs std_msgs
   hardware_interface controller_interface pluginlib realtime_tools)
 target_link_libraries(plem_drive_ros
   plem_core::plem_core
@@ -239,7 +238,7 @@ if(BUILD_TESTING)
   target_include_directories(${PROJECT_NAME}_test_drive_host PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/test)
-  target_link_libraries(${PROJECT_NAME}_test_drive_host ${PROJECT_NAME})
+  target_link_libraries(${PROJECT_NAME}_test_drive_host ${PROJECT_NAME} plem_fieldbus::plem_fieldbus_fake_master)
 
   # drive_model_tool probe: the bus's start-up check of an approved file's
   # drives, on the fake master linked into the executable.
@@ -299,14 +298,14 @@ int main() {
 
   ament_add_gtest(${PROJECT_NAME}_test_control_command_service test/ros/test_control_command_service.cpp)
   target_link_libraries(${PROJECT_NAME}_test_control_command_service plem_drive_ros plem_core::plem_core)
-  ament_target_dependencies(${PROJECT_NAME}_test_control_command_service rclcpp plem_rt_msgs)
+  ament_target_dependencies(${PROJECT_NAME}_test_control_command_service rclcpp plem_msgs)
 
   ament_add_gtest(${PROJECT_NAME}_test_drive_bus test/ros/test_drive_bus.cpp)
   target_include_directories(${PROJECT_NAME}_test_drive_bus PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/test)
   target_link_libraries(${PROJECT_NAME}_test_drive_bus plem_drive_ros plem_core::plem_core)
-  ament_target_dependencies(${PROJECT_NAME}_test_drive_bus rclcpp plem_drive_msgs plem_rt_msgs)
+  ament_target_dependencies(${PROJECT_NAME}_test_drive_bus rclcpp plem_msgs)
 
   ament_add_gtest(${PROJECT_NAME}_test_drive_system_interface test/ros/test_drive_system_interface.cpp)
   target_include_directories(${PROJECT_NAME}_test_drive_system_interface PRIVATE
@@ -330,17 +329,17 @@ int main() {
 
   ament_add_gtest(${PROJECT_NAME}_test_rt_raw_batcher test/ros/test_rt_raw_batcher.cpp)
   target_link_libraries(${PROJECT_NAME}_test_rt_raw_batcher plem_drive_ros plem_core::plem_core)
-  ament_target_dependencies(${PROJECT_NAME}_test_rt_raw_batcher rclcpp plem_rt_msgs)
+  ament_target_dependencies(${PROJECT_NAME}_test_rt_raw_batcher rclcpp plem_msgs)
 
   ament_add_gtest(${PROJECT_NAME}_test_rt_raw_relay test/ros/test_rt_raw_relay.cpp)
   target_include_directories(${PROJECT_NAME}_test_rt_raw_relay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(${PROJECT_NAME}_test_rt_raw_relay plem_drive_ros)
-  ament_target_dependencies(${PROJECT_NAME}_test_rt_raw_relay rclcpp plem_rt_msgs)
+  ament_target_dependencies(${PROJECT_NAME}_test_rt_raw_relay rclcpp plem_msgs)
 
   ament_add_gtest(${PROJECT_NAME}_test_drive_host_adapter test/ros/test_drive_host_adapter.cpp)
   target_include_directories(${PROJECT_NAME}_test_drive_host_adapter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(${PROJECT_NAME}_test_drive_host_adapter plem_drive_ros
-    plem_core::plem_core plem_fieldbus::plem_fieldbus ${PROJECT_NAME})
+    plem_core::plem_core plem_fieldbus::plem_fieldbus ${PROJECT_NAME} plem_fieldbus::plem_fieldbus_fake_master)
   target_compile_definitions(${PROJECT_NAME}_test_drive_host_adapter PRIVATE
     PLEM_DRIVE_EXAMPLE_YAML="${CMAKE_CURRENT_SOURCE_DIR}/examples/example_drive.yaml")
 
@@ -435,8 +434,8 @@ ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 # The drive library's link is plain (transitive), so a consumer links `yaml`
 # too; the export makes it find the vendored target instead of a bare -lyaml
 # that the system libyaml would satisfy. The rest is the ROS layer's.
-ament_export_dependencies(plem_core plem_fieldbus libyaml_vendor fmt rclcpp rclcpp_lifecycle plem_drive_msgs
-  plem_rt_msgs std_msgs hardware_interface controller_interface pluginlib realtime_tools)
+ament_export_dependencies(plem_core plem_fieldbus libyaml_vendor fmt rclcpp rclcpp_lifecycle plem_msgs
+  std_msgs hardware_interface controller_interface pluginlib realtime_tools)
 
 ament_export_include_directories(include/${PROJECT_NAME})
 

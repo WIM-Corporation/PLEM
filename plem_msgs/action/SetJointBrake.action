@@ -1,0 +1,13 @@
+# Engage or release the brakes of chosen joints (/{robot_id}/plem/set_joint_brake). Releasing a brake enables the
+# drive, so a release is admitted only in TRAJECTORY or FREEDRIVE, the modes whose controller commands the joints;
+# no goal is admitted while the mode is STOPPING. On hardware where one brake serves two joints (module brakes), the
+# partner joint is released or engaged with the requested one. An engage first waits for every joint of the robot to
+# read still. One goal runs at a time; goals cannot be cancelled and fail on a timeout.
+uint8[] joints  # joint indices from 0; must not be empty, and an index at or above the robot's joint count rejects the goal
+bool engage     # true = engage, false = release
+---
+bool success
+string message
+bool[] joint_brake_states  # one per joint, by index: true = engaged, as the drive state reports it (not a contact check)
+---
+bool[] joint_brake_states  # one per joint, by index: true = engaged, as the drive state reports it (not a contact check)

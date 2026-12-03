@@ -14,7 +14,7 @@
 /// checked for a hand-assembled spec, and not earlier: the bus's Step 0
 /// (per-slave PDO roles, (ring_position, channel) pairs, object-dictionary
 /// overflow) inside DriveHost::create before any ecrt call, the fault-reset
-/// pacing against the period after the bus initializes, and the DC sync0 rules
+/// pacing against the period after the bus configures, and the DC sync0 rules
 /// once the master is acquired.
 ///
 /// The file's `approval` block (schema §6) decides motion: `status:
