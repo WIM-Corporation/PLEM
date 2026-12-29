@@ -5,6 +5,12 @@ listed.
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-29
+
+- The setup wizard's menu 1 no longer writes driver options for the RTL8822CE Wi-Fi card, with which the Wi-Fi was
+  reported to keep disconnecting. If you ran an earlier version, run menu 1 again and reboot, or remove
+  `/etc/modprobe.d/rtl8822ce-no-powersave.conf` and reboot.
+
 ## [0.12.1] - 2026-12-02
 
 - `plem_msgs` adds `action/RunPolicy`, for running a policy once on `/{robot_id}/plem/run_policy`; nothing in this
