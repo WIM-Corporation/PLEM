@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>plem_msgs</name>
-  <version>0.12.1</version>
+  <version>0.12.2</version>
   <description>ROS 2 interfaces of the PLEM platform: RT host events, raw cycle data and control commands, the drive bus status, and the robot control, motion, gripper, controller tuning and calibration interfaces.</description>
   <maintainer email="william@wimcorp.co.kr">WIM Inc.</maintainer>
   <license>Apache-2.0</license>

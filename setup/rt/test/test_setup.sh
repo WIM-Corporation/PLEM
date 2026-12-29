@@ -62,6 +62,7 @@ sed -e '/^#  Entry point$/,$d' \
     -e "s|^CMD_LOG=\$(mktemp /tmp/|CMD_LOG=\$(mktemp ${tmp}/|" \
     -e "s|^readonly EC_UDEV_RULES=.*|readonly EC_UDEV_RULES=\"${tmp}/99-ethercat.rules\"|" \
     -e "s|^readonly RT_SYSCTL_CONF=.*|readonly RT_SYSCTL_CONF=\"${tmp}/sysctl.conf\"|" \
+    -e "s|^readonly OLD_RTL8822CE_CONF=.*|readonly OLD_RTL8822CE_CONF=\"${tmp}/rtl8822ce.conf\"|" \
     -e "s|^readonly EC_NATIVE_BIND_SERVICE=.*|readonly EC_NATIVE_BIND_SERVICE=\"${tmp}/plem-ethercat-native-bind.service\"|" \
     -e "s|^readonly EC_NATIVE_BIND_DROPIN=.*|readonly EC_NATIVE_BIND_DROPIN=\"${tmp}/ethercat.service.d/10-native-bind.conf\"|" \
     -e "s|^readonly EC_IRQ_TUNE_SCRIPT=.*|readonly EC_IRQ_TUNE_SCRIPT=\"${tmp}/plem_ethercat_nic_irq_tune.sh\"|" \
@@ -79,6 +80,7 @@ grep -q "^readonly RT_LIMITS=\"${tmp}/limits.conf\"" "${tmp}/lib.sh" || fail "RT
 grep -q "^CMD_LOG=\$(mktemp ${tmp}/" "${tmp}/lib.sh" || fail "CMD_LOG line not found (logs would stay in /tmp)"
 grep -q "^readonly EC_UDEV_RULES=\"${tmp}/99-ethercat.rules\"" "${tmp}/lib.sh" || fail "EC_UDEV_RULES line not found (a case would write /etc)"
 grep -q "^readonly RT_SYSCTL_CONF=\"${tmp}/sysctl.conf\"" "${tmp}/lib.sh" || fail "RT_SYSCTL_CONF line not found (a case would write /etc)"
+grep -q "^readonly OLD_RTL8822CE_CONF=\"${tmp}/rtl8822ce.conf\"" "${tmp}/lib.sh" || fail "OLD_RTL8822CE_CONF line not found (a case would remove from /etc)"
 grep -q "^readonly EC_NATIVE_BIND_SERVICE=\"${tmp}/" "${tmp}/lib.sh" || fail "EC_NATIVE_BIND_SERVICE line not found (a case would write /etc)"
 grep -q "^readonly EC_NATIVE_BIND_DROPIN=\"${tmp}/" "${tmp}/lib.sh" || fail "EC_NATIVE_BIND_DROPIN line not found (a case would write /etc)"
 for v in EC_IRQ_TUNE_SCRIPT EC_IRQ_TUNE_SERVICE EC_IRQ_TUNE_DROPIN; do
@@ -793,7 +795,7 @@ out="$(probe 'apt-cache() { return 0; }; base=${#RT_PACKAGES[@]}; resolve_rt_pac
 
 # Leftovers of older wizards that would still do harm are removed on a re-run:
 # - menu 1: an old kernel.sched_rt_runtime_us line in sysctl.conf (RT throttling off at every boot),
-#   other lines kept, the default written back;
+#   other lines kept, the default written back; the RTL8822CE driver options file, unless it was edited;
 # - menu 3 step 9: the standalone native-bind unit and ethercat.service.d/10-native-bind.conf
 #   (a second ExecStartPost: the rebind ran twice), with the drop-in directory only when it is left
 #   empty; and the NIC IRQ tuning unit, script and drop-in (on the generic backend it pinned the NIC
@@ -806,6 +808,16 @@ probe 'cleanup_legacy' >/dev/null
     || fail "cleanup_legacy must remove only the sched_rt_runtime_us line: $(cat "${tmp}/sysctl.conf")"
 grep -qx "sysctl -w kernel.sched_rt_runtime_us=950000" "${tmp}/sysctl.log" \
     || fail "cleanup_legacy must write back the default: $(cat "${tmp}/sysctl.log" 2>/dev/null)"
+old_rtl='options rtl8822ce rtw_power_mgnt=0 rtw_ips_mode=0 rtw_lps_chk_by_tp=0 rtw_max_roaming_times=0'
+printf '%s\n' '# Disable all power saving for RTL8822CE WiFi (RT latency optimization)' "$old_rtl" >"${tmp}/rtl8822ce.conf"
+out="$(probe 'cleanup_legacy')"
+[[ ! -e "${tmp}/rtl8822ce.conf" && "$out" == *"Removed old RTL8822CE"* ]] || fail "cleanup_legacy must remove the RTL8822CE options: ${out}"
+[[ "$(probe 'cleanup_legacy')" != *RTL8822CE* ]] || fail "cleanup_legacy without the RTL8822CE file must say nothing"
+printf '%s\n' "$old_rtl" 'options rtl8822ce rtw_vht_enable=0' >"${tmp}/rtl8822ce.conf"
+out="$(probe 'cleanup_legacy')"
+[[ "$(wc -l <"${tmp}/rtl8822ce.conf")" -eq 2 && "$out" == *"was edited"* ]] || fail "cleanup_legacy must keep an edited RTL8822CE file: ${out}"
+rm -f "${tmp}/rtl8822ce.conf"
+! grep -q '/etc/modprobe.d' <<<"$(sed -n '/^p1_s11() {$/,/^}$/p' "$WIZ")" || fail "p1_s11 must write no modprobe file"
 mkdir -p "${tmp}/ethercat.service.d" "${tmp}/plem-ethercat-nic-irq-tune.service.d"
 printf '[Service]\nExecStartPost=/usr/local/sbin/plem_ethercat_native_bind.sh\n' >"${tmp}/ethercat.service.d/10-native-bind.conf"
 : >"${tmp}/ethercat.service.d/20-site.conf"   # someone else's drop-in: kept, and so is the directory

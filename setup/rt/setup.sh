@@ -853,37 +853,14 @@ NMEOF
     # (b) iw power_save off dispatcher
     local dispatcher="/etc/NetworkManager/dispatcher.d/99-wifi-powersave"
     if [[ -f "$dispatcher" ]]; then
-        detail "├─ dispatcher already exists"
+        detail "└─ dispatcher already exists"
     else
         cat > "$dispatcher" << DISPEOF
 #!/bin/bash
 iw dev ${wifi_iface} set power_save off
 DISPEOF
         chmod +x "$dispatcher"
-        detail "├─ dispatcher created (${wifi_iface})"; changed=true
-    fi
-
-    # (c) Per-chipset modprobe.d settings (RTL8822CE only)
-    local driver=""
-    driver=$(basename "$(readlink -f "/sys/class/net/${wifi_iface}/device/driver")" 2>/dev/null || echo "")
-    if [[ "$driver" == "rtl88x2ce" ]] || [[ "$driver" == "rtl8822ce" ]]; then
-        local modprobe_conf="/etc/modprobe.d/rtl8822ce-no-powersave.conf"
-        if [[ -f "$modprobe_conf" ]]; then
-            detail "└─ RTL8822CE modprobe already set"
-        else
-            cat > "$modprobe_conf" << 'MODEOF'
-# Disable all power saving for RTL8822CE WiFi (RT latency optimization)
-options rtl8822ce rtw_power_mgnt=0 rtw_ips_mode=0 rtw_lps_chk_by_tp=0 rtw_max_roaming_times=0
-MODEOF
-            detail "└─ RTL8822CE power saving disabled"; changed=true
-        fi
-        # Apply at runtime right away
-        for param in rtw_power_mgnt rtw_ips_mode rtw_lps_chk_by_tp; do
-            local sysfs="/sys/module/rtl8822ce/parameters/${param}"
-            [[ -f "$sysfs" ]] && echo 0 > "$sysfs" 2>/dev/null || true
-        done
-    else
-        detail "└─ driver: ${driver:-unknown} (generic settings only)"
+        detail "└─ dispatcher created (${wifi_iface})"; changed=true
     fi
 
     # iw power_save off at runtime
@@ -894,13 +871,27 @@ MODEOF
 }
 
 # Older versions of this wizard turned RT throttling off in sysctl.conf at every boot. Remove that line.
+# They also wrote driver options for the RTL8822CE Wi-Fi card, with which the Wi-Fi was reported to keep
+# disconnecting. Remove that file when its only setting is the line they wrote; keep one that was edited.
+# The driver is not reloaded here (that would cut an SSH session over Wi-Fi): the reboot after menu 1 does it.
 # The other units and boot parameters they added do no harm and are left in place.
 readonly RT_SYSCTL_CONF="/etc/sysctl.conf"
+readonly OLD_RTL8822CE_CONF="/etc/modprobe.d/rtl8822ce-no-powersave.conf"
+readonly OLD_RTL8822CE_OPTIONS="options rtl8822ce rtw_power_mgnt=0 rtw_ips_mode=0 rtw_lps_chk_by_tp=0 rtw_max_roaming_times=0"
 cleanup_legacy() {
     if grep -q '^kernel.sched_rt_runtime_us' "$RT_SYSCTL_CONF" 2>/dev/null; then
         sed -i '/^kernel.sched_rt_runtime_us/d' "$RT_SYSCTL_CONF"
         sysctl -w kernel.sched_rt_runtime_us="$RT_RUNTIME_DEFAULT" >> "$CMD_LOG" 2>&1 || true
         detail "Removed old sched_rt_runtime_us setting → restored default ${RT_RUNTIME_DEFAULT}"
+    fi
+    if [[ -f "$OLD_RTL8822CE_CONF" ]]; then
+        if [[ "$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$OLD_RTL8822CE_CONF")" != "$OLD_RTL8822CE_OPTIONS" ]]; then
+            warn "${OLD_RTL8822CE_CONF} was edited, so it is kept. If the Wi-Fi keeps disconnecting, remove it and reboot"
+        elif rm -f "$OLD_RTL8822CE_CONF"; then
+            detail "Removed old RTL8822CE Wi-Fi driver options (takes effect after the reboot)"
+        else
+            warn "Cannot remove ${OLD_RTL8822CE_CONF}: remove it and reboot if the Wi-Fi keeps disconnecting"
+        fi
     fi
 }
 

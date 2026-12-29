@@ -156,6 +156,18 @@ Documentation and release notes for the whole platform are at
      stopping it and recovering.
 3. [`docs/cia402-drive-model.md`](docs/cia402-drive-model.md): the reference for every key in the file.
 
+## Ran PLEM on your own drive? Share the file
+
+So far, one drive file in this repository has run on hardware: the Panasonic A6B pair. If PLEM has turned another
+drive for you, please open a [drive support request](https://github.com/WIM-Corporation/PLEM/issues/new?template=drive_support.yml)
+and paste your drive model file with the bench or monitor output. The next person with that drive starts from your
+values instead of a blank file. If we publish it as an example, it carries your name, or none if you prefer.
+
+Delete the `approval` block before you paste. It can hold your drives' serial numbers, your host name and your name,
+and everyone benches the file again at their own drives.
+
+Stuck halfway? Send the file as it is, with the output of `plem drive check --json <file>`.
+
 ## Status
 
 The supported platform is a Jetson AGX Orin Developer Kit with JetPack 7.2.1 (Ubuntu 24.04), ROS 2 Jazzy and IgH
